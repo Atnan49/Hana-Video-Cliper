@@ -5,6 +5,7 @@ import {
   LANGUAGE_OPTIONS,
   QUALITY_OPTIONS,
   SUBTITLE_STYLES,
+  TRANSCRIBE_MODES,
   formatBytes,
   formatTimecode,
 } from '../data/config.js';
@@ -127,11 +128,27 @@ export function renderIntakeView(container, { onSubmit, onOpenColab }) {
           </div>
         </div>
 
+        <div class="field">
+          <div class="field-head">
+            <label class="field-label" for="intake-focus">Fokus Momen (Opsional)</label>
+            <span class="field-meta">Opsional</span>
+          </div>
+          <input
+            type="text"
+            class="input"
+            id="intake-focus"
+            maxlength="240"
+            placeholder="Misal: cerita lucu, tips investasi, atau debat paling seru..."
+            value="${esc(inp.focusPrompt)}"
+          />
+          <span class="field-hint">AI akan memprioritaskan potongan yang relevan dengan topik atau momen yang kamu tulis.</span>
+        </div>
+
         <div class="intake-toggles">
           <label class="switch-row">
             <span class="switch-copy">
               <span class="switch-title">Subtitle karaoke otomatis</span>
-              <span class="switch-desc">Transkrip per kata dari Whisper L4</span>
+              <span class="switch-desc">Caption YouTube cepat atau transkrip Whisper L4</span>
             </span>
             <span class="switch">
               <input type="checkbox" id="intake-show-subs"${inp.showSubtitles ? ' checked' : ''} />
@@ -151,8 +168,14 @@ export function renderIntakeView(container, { onSubmit, onOpenColab }) {
         </div>
 
         <details class="intake-advanced"${inp.showAdvanced ? ' open' : ''}>
-          <summary>Opsi lanjutan (Bahasa, Kualitas &amp; Gemini API)</summary>
+          <summary>Opsi lanjutan (Mode Transkrip, Bahasa, Kualitas &amp; Gemini API)</summary>
           <div class="intake-adv-body">
+            <div class="field">
+              <label class="field-label" for="intake-transcribe-mode">Mode Transkrip (YouTube)</label>
+              <select class="select" id="intake-transcribe-mode">
+                ${TRANSCRIBE_MODES.map((m) => `<option value="${m.key}"${inp.transcribeMode === m.key ? ' selected' : ''}>${esc(m.label)}</option>`).join('')}
+              </select>
+            </div>
             <div class="st-two-col">
               <div class="field">
                 <label class="field-label" for="intake-lang">Bahasa Video</label>
@@ -180,7 +203,7 @@ export function renderIntakeView(container, { onSubmit, onOpenColab }) {
                 value="${esc(inp.geminiApiKey)}"
                 autocomplete="off"
               />
-              <span class="field-hint">Jika diisi, pemilihan momen viral memakai Gemini Flash. Jika kosong, tetap otomatis jalan lokal di GPU L4.</span>
+              <span class="field-hint">Jika diisi, pemilihan momen viral memakai Gemini Flash (segmen bernomor + heatmap). Jika kosong, otomatis jalan lokal di GPU L4.</span>
             </div>
           </div>
         </details>
@@ -243,6 +266,9 @@ export function renderIntakeView(container, { onSubmit, onOpenColab }) {
   container.querySelector('#intake-framing')?.addEventListener('change', (e) => {
     inp.framing = e.target.value;
   });
+  container.querySelector('#intake-focus')?.addEventListener('input', (e) => {
+    inp.focusPrompt = e.target.value;
+  });
   container.querySelector('#intake-substyle')?.addEventListener('change', (e) => {
     inp.subtitleStyle = e.target.value;
   });
@@ -251,6 +277,9 @@ export function renderIntakeView(container, { onSubmit, onOpenColab }) {
   });
   container.querySelector('#intake-show-hook')?.addEventListener('change', (e) => {
     inp.showHookTitle = e.target.checked;
+  });
+  container.querySelector('#intake-transcribe-mode')?.addEventListener('change', (e) => {
+    inp.transcribeMode = e.target.value;
   });
   container.querySelector('#intake-lang')?.addEventListener('change', (e) => {
     inp.language = e.target.value;

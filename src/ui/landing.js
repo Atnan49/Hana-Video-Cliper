@@ -7,23 +7,23 @@ export function mountLanding(root, { onOpenStudio, onOpenColab }) {
   const features = [
     {
       num: '01',
-      title: 'Deteksi Momen Viral',
-      desc: 'Whisper L4 membaca transkrip + energi audio untuk memotong hook terbaik 3 detik pertama (opsional Gemini API).',
+      title: 'Download Cepat & Cache',
+      desc: 'Prioritas baca caption & audio ringan dulu, lalu unduh hanya potongan klip terpilih (hemat kuota & waktu, dukung cookies.txt).',
     },
     {
       num: '02',
-      title: 'Auto Face-Tracking 9:16',
-      desc: 'OpenCV melacak wajah pembicara utama dengan snap otomatis di perpindahan kamera agar selalu pas di tengah layar.',
+      title: 'Skor Viral Multi-Sinyal',
+      desc: 'Gabungan grafik Most Replayed YouTube, energi audio FFT 2–4 kHz, penjaga batas kalimat, Focus Prompt, serta opsional Gemini API.',
     },
     {
       num: '03',
-      title: 'Mode Background Blur',
-      desc: 'Video presentasi atau screen recording tetap utuh di tengah dengan latar blur halus 9:16 tanpa memotong konten.',
+      title: 'YuNet Track & Dual Split',
+      desc: 'Model YuNet ONNX melacak wajah pembicara utama atau otomatis membagi layar atas–bawah 9:16 untuk podcast dua orang.',
     },
     {
       num: '04',
-      title: 'Subtitle Karaoke Sinkron',
-      desc: 'Tiga gaya caption tajam (Karaoke Box, Pop Bold, Minimal) lengkap dengan judul hook aman di zona atas TikTok/Reels.',
+      title: 'Subtitle Karaoke & NVENC',
+      desc: 'Tiga gaya caption tajam (Karaoke Box, Pop Bold, Minimal) dengan judul hook zona aman dan encoding h264_nvenc cepat.',
     },
   ];
 
@@ -82,7 +82,7 @@ export function mountLanding(root, { onOpenStudio, onOpenColab }) {
             <button type="button" class="btn btn-secondary" data-action="open-upload">${svgUpload(14)} Unggah File Video</button>
             <button type="button" class="btn btn-ghost" data-action="open-colab">Hubungkan Colab ${svgExternal(10)}</button>
           </div>
-          <div class="lp-spec-strip">Whisper L4 &nbsp;·&nbsp; Auto Face-Track / Blur Fit &nbsp;·&nbsp; Subtitle Karaoke &nbsp;·&nbsp; Output 1080×1920 MP4</div>
+          <div class="lp-spec-strip">Caption/Audio First &nbsp;·&nbsp; Heatmap + FFT 2–4 kHz &nbsp;·&nbsp; YuNet Dual Split &nbsp;·&nbsp; 1080×1920 MP4</div>
         </div>
 
         <div class="lp-showcase" aria-label="Ilustrasi hasil klip pendek">
@@ -152,21 +152,21 @@ export function mountLanding(root, { onOpenStudio, onOpenColab }) {
             </div>
             <div class="lp-step">
               <span class="lp-tpl-num">02</span>
-              <h3>AI memotong di Colab L4</h3>
-              <p>faster-whisper mentranskrip dengan timestamp per kata, memilih hook terkuat, dan menata frame 9:16 secara otomatis.</p>
+              <h3>AI memotong cepat di Colab L4</h3>
+              <p>Caption &amp; audio ringan dianalisis dulu dengan heatmap + FFT 2–4 kHz, lalu hanya klip terbaik yang diunduh &amp; ditata 9:16.</p>
             </div>
             <div class="lp-step">
               <span class="lp-tpl-num">03</span>
               <h3>Review &amp; download MP4</h3>
-              <p>Tinjau klip berdasarkan skor viral, ubah framing atau potong ulang jika perlu, lalu unduh MP4 1080p dan subtitle .SRT.</p>
+              <p>Tinjau klip berdasarkan skor viral, ganti ke Dual Split / Face-Track / Blur Fit jika perlu, lalu unduh MP4 1080p dan .SRT.</p>
             </div>
           </div>
           <div class="lp-arch" id="colab">
             <strong>Upload / Link</strong>
             <span class="lp-arch-arrow">→</span>
-            <span>Cloudflare Tunnel</span>
+            <span>Caption + Audio First</span>
             <span class="lp-arch-arrow">→</span>
-            <span style="display:inline-flex;align-items:center;gap:8px;color:var(--ink)"><span class="status-dot is-live"></span>Colab L4 · Whisper &amp; NVENC</span>
+            <span style="display:inline-flex;align-items:center;gap:8px;color:var(--ink)"><span class="status-dot is-live"></span>Colab L4 · YuNet &amp; NVENC</span>
             <span class="lp-arch-arrow">→</span>
             <strong>Klip 9:16 · .SRT</strong>
           </div>
@@ -204,22 +204,28 @@ export function mountLanding(root, { onOpenStudio, onOpenColab }) {
   function renderDemo() {
     const c = LANDING_DEMO_CLIPS[activeIdx];
     const isBlur = c.framing === 'blur_fit';
+    const isSplit = c.framing === 'dual_split';
     const captionHtml = c.captionWords
       .map((w, i) => (i === c.activeWordIdx ? `<span class="lp-mock-word is-on">${esc(w)}</span>` : `<span class="lp-mock-word">${esc(w)}</span>`))
       .join(' ');
 
+    const bodyHtml = isBlur
+      ? `<div class="lp-mock-wide-box"><span>16:9 utuh + latar blur</span></div>`
+      : isSplit
+        ? `<div class="lp-mock-split" aria-hidden="true">
+            <div class="lp-mock-pane"><div class="lp-mock-pane-head"></div><div class="lp-mock-pane-body"></div></div>
+            <div class="lp-mock-pane"><div class="lp-mock-pane-head"></div><div class="lp-mock-pane-body"></div></div>
+          </div>`
+        : `<div class="lp-mock-person" aria-hidden="true">
+            <div class="lp-mock-head"></div>
+            <div class="lp-mock-shoulders"></div>
+            <span class="lp-mock-track-box"></span>
+          </div>`;
+
     mockEl.innerHTML = `
-      <div class="lp-mock-screen ${isBlur ? 'is-blur' : 'is-track'}">
+      <div class="lp-mock-screen ${isBlur ? 'is-blur' : isSplit ? 'is-split' : 'is-track'}">
         <div class="lp-mock-hook">${esc(c.title)}</div>
-        ${
-          isBlur
-            ? `<div class="lp-mock-wide-box"><span>16:9 utuh + latar blur</span></div>`
-            : `<div class="lp-mock-person" aria-hidden="true">
-                <div class="lp-mock-head"></div>
-                <div class="lp-mock-shoulders"></div>
-                <span class="lp-mock-track-box"></span>
-              </div>`
-        }
+        ${bodyHtml}
         <div class="lp-mock-caption">${captionHtml}</div>
       </div>
     `;

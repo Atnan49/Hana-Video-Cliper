@@ -3,8 +3,15 @@ export const COLAB_NOTEBOOK_URL =
 export const GITHUB_REPO_URL = 'https://github.com/Atnan49/Hana-Video-Cliper';
 
 export const FRAMING_OPTIONS = [
-  { key: 'face_track', label: 'Auto Face-Track 9:16', shortLabel: 'Face-Track', desc: 'Potong penuh 9:16 mengikuti pembicara utama.' },
+  { key: 'auto', label: 'Auto Pintar (1–2 Wajah)', shortLabel: 'Auto', desc: 'Otomatis pilih Face-Track atau Dual Split sesuai jumlah pembicara.' },
+  { key: 'face_track', label: 'Face-Track 9:16', shortLabel: 'Face-Track', desc: 'Potong penuh 9:16 mengikuti pembicara utama (YuNet ONNX).' },
+  { key: 'dual_split', label: 'Dual Split Podcast 9:16', shortLabel: 'Dual Split', desc: 'Dua pembicara atas–bawah dalam satu frame vertikal.' },
   { key: 'blur_fit', label: 'Background Blur 9:16', shortLabel: 'Blur Fit', desc: 'Video utuh di tengah dengan latar blur halus.' },
+];
+
+export const TRANSCRIBE_MODES = [
+  { key: 'auto', label: 'Cepat (Subtitle YouTube dulu, fallback Whisper)' },
+  { key: 'whisper', label: 'Akurat Penuh (Selalu Whisper GPU L4)' },
 ];
 
 export const SUBTITLE_STYLES = [
@@ -46,11 +53,11 @@ export const LANDING_DEMO_CLIPS = [
     duration: '00:42',
     range: '04:12 – 04:54',
     framing: 'face_track',
-    framingLabel: 'Auto Face-Track',
+    framingLabel: 'YuNet Face-Track',
     captionWords: ['Ternyata', 'banyak', 'orang'],
     activeWordIdx: 1,
     hookBadge: 'HOOK 01',
-    reason: 'Pembuka langsung menyebut kesalahan umum yang memicu rasa penasaran dalam 3 detik pertama.',
+    reason: 'Puncak replay YouTube & lonjakan energi suara 2–4 kHz di 3 detik pertama memicu rasa penasaran.',
     hashtags: ['#podcast', '#kontenkreator', '#shorts'],
   },
   {
@@ -64,7 +71,7 @@ export const LANDING_DEMO_CLIPS = [
     captionWords: ['Jangan', 'mulai', 'dengan'],
     activeWordIdx: 0,
     hookBadge: 'HOOK 02',
-    reason: 'Intonasi pembicara naik tajam dengan struktur poin konkret yang mudah diikuti sampai selesai.',
+    reason: 'Intonasi pembicara naik tajam dengan struktur poin konkret dan penutup kalimat utuh.',
     hashtags: ['#editing', '#fyp', '#tips'],
   },
   {
@@ -73,12 +80,12 @@ export const LANDING_DEMO_CLIPS = [
     title: 'Kenapa Retensi Turun di Detik ke-8',
     duration: '00:48',
     range: '18:22 – 19:10',
-    framing: 'face_track',
-    framingLabel: 'Auto Face-Track',
+    framing: 'dual_split',
+    framingLabel: 'Dual Split Podcast',
     captionWords: ['Penonton', 'langsung', 'pergi'],
     activeWordIdx: 2,
     hookBadge: 'HOOK 03',
-    reason: 'Pertanyaan tajam di awal klip diikuti contoh perbandingan nyata dan penutup kalimat yang tuntas.',
+    reason: 'Debat dua pembicara dengan reaksi tawa terdeteksi — otomatis ditata atas–bawah 9:16.',
     hashtags: ['#retensi', '#reels', '#kreator'],
   },
 ];

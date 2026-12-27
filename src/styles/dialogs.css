@@ -157,6 +157,42 @@ dialog.modal[open]:where(:not([data-closing]))::backdrop {
   color: #f5b5b5;
 }
 
+.colab-cookies-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 11px 14px;
+  border-radius: 8px;
+  background: var(--bg-input);
+  border: 1px solid var(--border-hairline);
+}
+
+.colab-cookies-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.colab-cookies-copy strong {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.colab-cookies-copy span {
+  font-size: 11px;
+  color: var(--ink-muted);
+}
+
+.colab-cookies-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
 /* Numbered Minimal Steps */
 .steps-list {
   display: flex;

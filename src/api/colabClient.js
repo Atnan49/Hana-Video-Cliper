@@ -56,7 +56,7 @@ async function fetchJson(url, options = {}, timeoutMs = 15000) {
   } catch (err) {
     if (
       err instanceof Error &&
-      /(Token|Permintaan|Ukuran|Data atau job|tidak valid|tidak ditemukan|Link video|Durasi klip|Video sumber)/i.test(
+      /(Token|Permintaan|Ukuran|Data atau job|tidak valid|tidak ditemukan|Link video|Durasi klip|Video sumber|cookies|kosong|masih live)/i.test(
         err.message,
       )
     ) {
@@ -157,6 +157,33 @@ export async function createManualClip(baseUrl, token, jobId, payload) {
       body: JSON.stringify(payload),
     },
     20000,
+  );
+}
+
+export async function uploadCookiesFile(baseUrl, token, file) {
+  const url = `${normalizeColabUrl(baseUrl)}/api/cookies`;
+  const fd = new FormData();
+  fd.append('file', file);
+  return fetchJson(
+    url,
+    {
+      method: 'POST',
+      headers: buildHeaders(token),
+      body: fd,
+    },
+    15000,
+  );
+}
+
+export async function deleteCookies(baseUrl, token) {
+  const url = `${normalizeColabUrl(baseUrl)}/api/cookies`;
+  return fetchJson(
+    url,
+    {
+      method: 'DELETE',
+      headers: buildHeaders(token),
+    },
+    10000,
   );
 }
 

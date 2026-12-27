@@ -255,6 +255,8 @@ async function startClippingFlow() {
       min_dur: durPreset.minDur,
       max_dur: durPreset.maxDur,
       framing: inp.framing,
+      focus_prompt: (inp.focusPrompt || '').trim(),
+      transcribe_mode: inp.transcribeMode || 'auto',
       subtitle_style: inp.subtitleStyle,
       show_subtitles: inp.showSubtitles,
       show_hook_title: inp.showHookTitle,

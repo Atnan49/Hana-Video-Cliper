@@ -19,7 +19,10 @@ import { esc, svgClose, svgDownload, svgPlus, svgRefresh, svgSparkle } from './i
 import { showToast } from './toast.js';
 
 function framingShort(key) {
-  return key === 'blur_fit' ? 'Blur Fit' : 'Face-Track';
+  if (key === 'blur_fit') return 'Blur Fit';
+  if (key === 'dual_split') return 'Dual Split';
+  if (key === 'auto') return 'Auto';
+  return 'Face-Track';
 }
 
 export function renderClipsWorkbench(container, { onRerenderClip, onCreateManualClip }) {
@@ -49,13 +52,14 @@ export function renderClipsWorkbench(container, { onRerenderClip, onCreateManual
       const active = clip && c.clip_id === clip.clip_id;
       const statusLabel =
         c.status === 'rendering' ? 'Merender...' : c.status === 'error' ? 'Gagal' : `${formatTimecode(c.duration)}`;
+      const badgeKey = c.resolved_framing || c.framing;
       return `
         <button type="button" class="clip-row${active ? ' is-selected' : ''}" data-clip-id="${esc(c.clip_id)}" aria-current="${active ? 'true' : 'false'}">
           <div class="clip-row-top">
             <span class="clip-row-left">
               <span class="mono clip-rank">#${c.rank}</span>
               <span class="clip-score-pill">${svgSparkle(10)} ${c.viral_score}</span>
-              <span class="clip-framing-tag">${esc(framingShort(c.framing))}</span>
+              <span class="clip-framing-tag">${esc(framingShort(badgeKey))}</span>
             </span>
             <span class="mono clip-dur${c.status === 'error' ? ' is-err' : ''}">${esc(statusLabel)}</span>
           </div>

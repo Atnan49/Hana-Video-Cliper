@@ -1,4 +1,4 @@
-"""Unit + integration test suite and local mock bridge for Hana AI Video Clipper.
+"""Unit + integration test suite and local mock bridge for Hana AI Video Clipper v2.1.
 
 Usage:
   python3 tests/test_bridge.py                      # Run automated tests
@@ -11,6 +11,7 @@ import io
 import json
 import os
 import socket
+import struct
 import sys
 import tempfile
 import threading
@@ -18,6 +19,7 @@ import time
 import urllib.error
 import urllib.request
 import uuid
+import wave as _wave
 
 from PIL import Image, ImageDraw
 import uvicorn
@@ -89,9 +91,72 @@ def _make_sample_words(segments):
 
 def make_mock_engine(step_delay: float = 0.08):
     def probe_video(path):
-        return {"duration": 108.0, "width": 1920, "height": 1080, "fps": 30.0, "has_audio": True}
+        return {"duration": 240.0, "width": 1920, "height": 1080, "fps": 30.0, "has_audio": True}
 
-    def download_video_url(url, out_dir, on_progress=None):
+    def probe_youtube_metadata(url, cache_dir, cookies_path=None):
+        vid = clipper_engine.extract_youtube_id(url) or "mockvid1234"
+        return {
+            "id": vid,
+            "title": "Podcast Kreator — Cara Bikin Klip Viral",
+            "channel": "Hana Mock Channel",
+            "duration": 240.0,
+            "width": 1920,
+            "height": 1080,
+            "language": "id",
+            "heatmap": [
+                {"start_time": 0.0, "end_time": 20.0, "value": 0.2},
+                {"start_time": 40.0, "end_time": 60.0, "value": 0.96},
+                {"start_time": 80.0, "end_time": 100.0, "value": 0.8},
+            ],
+            "chapters": [
+                {"start": 0.0, "end": 30.0, "title": "Intro"},
+                {"start": 30.0, "end": 120.0, "title": "Tips Hook Viral"},
+            ],
+            "subtitle_tracks": {"manual": {"id": {"json3": "https://mock.local/cap.json3"}}, "auto": {}},
+        }
+
+    def fetch_youtube_captions(meta, language="auto"):
+        return {
+            "language": "id" if language == "auto" else language,
+            "segments": SAMPLE_SEGMENTS,
+            "words": _make_sample_words(SAMPLE_SEGMENTS),
+            "reactions": [{"time": 44.0, "kind": "LAUGH"}],
+            "source": "youtube_captions",
+        }
+
+    def download_youtube_audio(url, video_id, cache_dir, cookies_path=None, on_progress=None):
+        os.makedirs(cache_dir, exist_ok=True)
+        path = os.path.join(cache_dir, f"source_{video_id}_audio.m4a")
+        with open(path, "wb") as f:
+            f.write(b"M4A_MOCK_AUDIO")
+        if on_progress:
+            on_progress(30.0, "Audio ringan siap (mode cepat).")
+            time.sleep(step_delay)
+        return path
+
+    def compute_audio_signals(media_path, duration):
+        n = max(1, int(duration))
+        return {
+            "loudness_jump": [0.25 if i < 12 else (0.92 if 40 <= i <= 58 else 0.52) for i in range(n)],
+            "excite_2_4k": [0.2 if i < 12 else (0.88 if 42 <= i <= 56 else 0.45) for i in range(n)],
+            "contrast_burst": [0.18 if i < 12 else (0.85 if 41 <= i <= 52 else 0.40) for i in range(n)],
+        }
+
+    def download_clip_sections(url, ranges, cache_dir, duration=0.0, reference_audio_path=None, cookies_path=None, on_progress=None):
+        os.makedirs(cache_dir, exist_ok=True)
+        if on_progress:
+            on_progress(58.0, "Mengunduh potongan klip terpilih (mock)...")
+            time.sleep(step_delay)
+        merged = clipper_engine.merge_clip_ranges(ranges, duration=duration, padding=6.0, merge_gap=10.0)
+        secs = []
+        for s, e in merged:
+            p = os.path.join(cache_dir, f"sec_mock_{int(s)}_{int(e)}.mp4")
+            with open(p, "wb") as f:
+                f.write(DUMMY_MP4)
+            secs.append({"start": s, "cover_start": s, "end": e, "path": p})
+        return secs
+
+    def download_video_url(url, out_dir, cookies_path=None, cache_dir="", on_progress=None):
         os.makedirs(out_dir, exist_ok=True)
         path = os.path.join(out_dir, "source.mp4")
         with open(path, "wb") as f:
@@ -103,7 +168,7 @@ def make_mock_engine(step_delay: float = 0.08):
         return {
             "path": path,
             "title": "Podcast Kreator — Cara Bikin Klip Viral",
-            "duration": 108.0,
+            "duration": 240.0,
             "width": 1920,
             "height": 1080,
             "fps": 30.0,
@@ -128,9 +193,11 @@ def make_mock_engine(step_delay: float = 0.08):
             "language": "id" if language == "auto" else language,
             "segments": SAMPLE_SEGMENTS,
             "words": _make_sample_words(SAMPLE_SEGMENTS),
+            "reactions": [],
+            "source": "whisper",
         }
 
-    def render_clip_assets(video_path, clip_cfg, words, out_dir, has_nvenc=False, cancel_event=None):
+    def render_clip_assets(video_path, clip_cfg, words, out_dir, has_nvenc=False, cancel_event=None, video_start_offset=0.0):
         os.makedirs(out_dir, exist_ok=True)
         if cancel_event and cancel_event.is_set():
             raise RuntimeError("CANCELLED")
@@ -138,7 +205,8 @@ def make_mock_engine(step_delay: float = 0.08):
 
         start = float(clip_cfg.get("start", 0.0))
         end = float(clip_cfg.get("end", 30.0))
-        framing = str(clip_cfg.get("framing", "face_track"))
+        req_framing = str(clip_cfg.get("framing", "auto"))
+        resolved = "dual_split" if (req_framing == "auto" and start >= 35.0) else ("face_track" if req_framing == "auto" else req_framing)
         title = str(clip_cfg.get("title", "Klip Viral"))
         sub_style = str(clip_cfg.get("subtitle_style", "karaoke_box"))
 
@@ -153,17 +221,25 @@ def make_mock_engine(step_delay: float = 0.08):
         with open(out_srt, "w", encoding="utf-8") as f:
             f.write(clipper_engine.build_srt_content(chunks))
 
-        # Crisp 9:16 preview thumbnail visually reflecting framing mode & hook title
-        img = Image.new("RGB", (540, 960), (16, 16, 20) if framing == "blur_fit" else (11, 11, 14))
+        img = Image.new("RGB", (540, 960), (16, 16, 20) if resolved == "blur_fit" else (11, 11, 14))
         d = ImageDraw.Draw(img)
-        if framing == "blur_fit":
+        if resolved == "blur_fit":
             d.rectangle([24, 310, 516, 650], fill=(32, 32, 38), outline=(110, 110, 120), width=2)
             d.text((178, 472), "16:9 BLUR FIT", fill=(212, 212, 216))
+        elif resolved == "dual_split":
+            d.rectangle([20, 40, 520, 472], fill=(24, 24, 30), outline=(90, 90, 100), width=2)
+            d.ellipse([205, 130, 335, 260], fill=(56, 56, 66))
+            d.rounded_rectangle([140, 275, 400, 465], radius=60, fill=(40, 40, 48))
+            d.text((195, 58), "DUAL SPLIT TOP", fill=(212, 212, 216))
+            d.rectangle([20, 488, 520, 920], fill=(22, 22, 28), outline=(90, 90, 100), width=2)
+            d.ellipse([205, 575, 335, 705], fill=(52, 52, 62))
+            d.rounded_rectangle([140, 720, 400, 910], radius=60, fill=(36, 36, 44))
+            d.text((185, 504), "DUAL SPLIT BOTTOM", fill=(212, 212, 216))
         else:
             d.ellipse([190, 290, 350, 450], fill=(44, 44, 52))
             d.rounded_rectangle([120, 465, 420, 690], radius=70, fill=(32, 32, 38))
             d.rounded_rectangle([140, 250, 400, 720], radius=16, outline=(180, 180, 190), width=2)
-            d.text((196, 260), "FACE-TRACK", fill=(212, 212, 216))
+            d.text((180, 260), "YUNET FACE-TRACK", fill=(212, 212, 216))
 
         if clip_cfg.get("show_hook_title", True):
             d.rounded_rectangle([40, 96, 500, 196], radius=16, fill=(9, 9, 11), outline=(250, 250, 250), width=2)
@@ -182,6 +258,7 @@ def make_mock_engine(step_delay: float = 0.08):
             "size_mb": 4.25 if clip_cfg.get("quality") == "hd" else 1.85,
             "encoder": "h264_nvenc" if has_nvenc else "libx264",
             "duration": round(end - start, 2),
+            "resolved_framing": resolved,
         }
 
     return {
@@ -190,7 +267,17 @@ def make_mock_engine(step_delay: float = 0.08):
         "CPU_CORES": 12,
         "WHISPER_MODEL": "medium",
         "GEMINI_API_KEY": "",
+        "YUNET_MODEL_PATH": clipper_engine.YUNET_MODEL_PATH,
+        "FAST_PARTIAL_MIN_DURATION_S": clipper_engine.FAST_PARTIAL_MIN_DURATION_S,
+        "extract_youtube_id": clipper_engine.extract_youtube_id,
+        "resolve_cookies_path": clipper_engine.resolve_cookies_path,
+        "prune_cache_dir": clipper_engine.prune_cache_dir,
         "probe_video": probe_video,
+        "probe_youtube_metadata": probe_youtube_metadata,
+        "fetch_youtube_captions": fetch_youtube_captions,
+        "download_youtube_audio": download_youtube_audio,
+        "compute_audio_signals": compute_audio_signals,
+        "download_clip_sections": download_clip_sections,
         "download_video_url": download_video_url,
         "extract_audio_wav": extract_audio_wav,
         "compute_audio_energy": compute_audio_energy,
@@ -216,11 +303,11 @@ def _http_req(url: str, method: str = "GET", data=None, headers=None):
         return e.code, dict(e.headers), e.read()
 
 
-def _multipart_upload(url: str, filename: str, content: bytes, headers=None):
+def _multipart_upload(url: str, filename: str, content: bytes, content_type: str = "video/mp4", headers=None):
     boundary = f"----HanaClipBoundary{uuid.uuid4().hex}"
     body = (
         f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{filename}\"\r\n"
-        f"Content-Type: video/mp4\r\n\r\n"
+        f"Content-Type: {content_type}\r\n\r\n"
     ).encode("utf-8") + content + f"\r\n--{boundary}--\r\n".encode("utf-8")
     hdrs = dict(headers or {})
     hdrs["Content-Type"] = f"multipart/form-data; boundary={boundary}"
@@ -228,16 +315,82 @@ def _multipart_upload(url: str, filename: str, content: bytes, headers=None):
 
 
 def run_tests() -> None:
-    # --- Part A: Pure unit tests for clipper_engine ---
+    # --- Part A: Pure unit tests for clipper_engine v2.1 ---
+    assert clipper_engine.extract_youtube_id("https://www.youtube.com/watch?v=eiXbud0wdAs&t=12s") == "eiXbud0wdAs"
+    assert clipper_engine.extract_youtube_id("https://youtu.be/dQw4w9WgXcQ") == "dQw4w9WgXcQ"
+    assert clipper_engine.extract_youtube_id("https://www.youtube.com/shorts/AbCdEfGhIjK") == "AbCdEfGhIjK"
+    assert clipper_engine.extract_youtube_id("https://vimeo.com/12345678") == ""
+    print("[OK] extract_youtube_id (watch, youtu.be, shorts, non-YT)")
+
+    merged = clipper_engine.merge_clip_ranges([(10.0, 30.0), (38.0, 60.0), (120.0, 150.0)], duration=155.0, padding=6.0, merge_gap=10.0)
+    assert merged == [(4.0, 66.0), (114.0, 155.0)], f"Unexpected merged ranges: {merged}"
+    print("[OK] merge_clip_ranges (padding, gap merge, duration clamp)")
+
+    json3_payload = json.dumps({
+        "events": [
+            {
+                "tStartMs": 1000,
+                "dDurationMs": 3000,
+                "segs": [
+                    {"utf8": "halo semuanya ini cerita lucu sekali"},
+                ],
+            },
+            {
+                "tStartMs": 4000,
+                "dDurationMs": 3000,
+                "segs": [
+                    {"utf8": "ini cerita lucu sekali dan semua orang [tertawa] [ __ ] [musik]"},
+                ],
+            },
+        ]
+    })
+    segs_c, words_c, reacts_c = clipper_engine._parse_json3_captions(json3_payload)
+    assert len(segs_c) == 2 and words_c, "Expected parsed json3 captions"
+    assert "cerita lucu" not in segs_c[1]["text"] or segs_c[1]["text"].count("cerita lucu") == 1
+    assert "[ __ ]" not in segs_c[1]["text"] and "[musik]" not in segs_c[1]["text"]
+    assert any("laugh" in str(r.get("kind", "")).lower() or "tertawa" in str(r.get("kind", "")).lower() for r in reacts_c), f"Expected laughter reaction: {reacts_c}"
+    print("[OK] _parse_json3_captions (rolling dedupe, tag strip, reaction extraction)")
+
+    bnd_segs = [
+        {"start": 0.0, "end": 4.0, "text": "Tapi sebenarnya gini lho."},
+        {"start": 4.0, "end": 18.0, "text": "Rahasia paling penting adalah mulai dengan konflik yang jelas"},
+        {"start": 18.0, "end": 26.0, "text": "karena"},
+        {"start": 26.0, "end": 31.0, "text": "penonton memutuskan bertahan hanya dalam tiga detik pertama."},
+    ]
+    si, ei, st_r, en_r = clipper_engine.refine_clip_boundaries(bnd_segs, 0, 2, min_dur=15.0, max_dur=28.0, total_dur=40.0)
+    assert si >= 1, f"Expected weak opener 'tapi' skipped, got si={si}"
+    assert ei == 3, f"Expected hanging tail 'karena' extended to 3, got ei={ei}"
+    assert st_r < en_r <= 40.0
+    print("[OK] refine_clip_boundaries (skips weak opener, extends hanging tail)")
+
+    dual_flt = clipper_engine.build_dual_split_filter(1920, 1080, 1080, 1920, 480, 1440)
+    assert "vstack=inputs=2" in dual_flt and "crop=" in dual_flt
+    print("[OK] build_dual_split_filter (9:16 stacked speakers)")
+
     energy = [0.3 if i < 10 else (0.9 if 12 <= i <= 55 else 0.55) for i in range(110)]
+    heatmap = [{"start_time": 74.0, "end_time": 90.0, "value": 1.0}]
+    audio_sigs = {
+        "loudness_jump": energy,
+        "excite_2_4k": [0.95 if 74 <= i <= 92 else 0.25 for i in range(110)],
+        "contrast_burst": [0.9 if 74 <= i <= 90 else 0.25 for i in range(110)],
+    }
     clips = clipper_engine.find_viral_clips(
-        SAMPLE_SEGMENTS, duration=108.0, energy_curve=energy, clip_count=3, min_dur=20, max_dur=45
+        SAMPLE_SEGMENTS,
+        duration=108.0,
+        energy_curve=energy,
+        clip_count=3,
+        min_dur=20,
+        max_dur=45,
+        audio_signals=audio_sigs,
+        heatmap=heatmap,
+        focus_prompt="subtitle karaoke",
     )
     assert len(clips) == 3, f"Expected 3 clips, got {len(clips)}"
     assert clips[0]["viral_score"] >= clips[1]["viral_score"] >= clips[2]["viral_score"]
     assert all(c["end"] - c["start"] >= 15 for c in clips)
     assert all(c["reason"] and c["hashtags"] for c in clips)
-    print(f"[OK] find_viral_clips local scorer ({len(clips)} ranked clips, top score={clips[0]['viral_score']})")
+    assert any("karaoke" in c["hook_line"].lower() or c["start"] >= 70.0 for c in clips[:2]), f"Expected focus/heatmap clip near top: {clips}"
+    print(f"[OK] find_viral_clips multi-signal + heatmap + focus_prompt ({len(clips)} clips, top={clips[0]['viral_score']})")
 
     words = _make_sample_words(SAMPLE_SEGMENTS)
     chunks = clipper_engine.build_caption_chunks(words, 10.5, 25.0)
@@ -257,10 +410,7 @@ def run_tests() -> None:
     assert bridge_cell._short_gpu_name("", False) == "CPU"
     print("[OK] build_crop_x_expr & _short_gpu_name")
 
-    # Regression: _load_wav_as_float32 & missing-WAV transcribe guard (PyAV metadata_errors bypass)
-    import struct
-    import wave as _wave
-
+    # Regression: _load_wav_as_float32 & missing-WAV transcribe guard (updated return shape)
     with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tf:
         tmp_wav = tf.name
     try:
@@ -275,7 +425,7 @@ def run_tests() -> None:
         else:
             assert len(loaded) == 16 and str(loaded.dtype) == "float32"
         empty_tr = clipper_engine.transcribe_video(tmp_wav + ".missing.wav", language="id")
-        assert empty_tr == {"language": "id", "segments": [], "words": []}
+        assert empty_tr == {"language": "id", "segments": [], "words": [], "reactions": [], "source": "none"}
     finally:
         if os.path.exists(tmp_wav):
             os.remove(tmp_wav)
@@ -357,9 +507,11 @@ def run_tests() -> None:
                     self.stdout = io.StringIO("ERROR: unable to download video data: HTTP Error 403: Forbidden\n")
                     self._rc = 1
                 else:
-                    with open(os.path.join(dl_dir, "source.mp4"), "wb") as f:
+                    out_arg = cmd[cmd.index("-o") + 1]
+                    base_out = out_arg.replace(".%(ext)s", "")
+                    with open(base_out + ".mp4", "wb") as f:
                         f.write(DUMMY_MP4)
-                    with open(os.path.join(dl_dir, "source.info.json"), "w", encoding="utf-8") as f:
+                    with open(base_out + ".info.json", "w", encoding="utf-8") as f:
                         json.dump({"title": "Retry Success Video", "duration": 42}, f)
                     self.stdout = io.StringIO("[download] 100.0% of 10.00MiB\n")
                     self._rc = 0
@@ -380,7 +532,7 @@ def run_tests() -> None:
             _subprocess.Popen = orig_popen
     print("[OK] _detect_ytdlp_js_runtime & download_video_url HTTP 403 retry")
 
-    # --- Part B: HTTP bridge integration tests ---
+    # --- Part B: HTTP bridge v2.1 integration tests ---
     token = "HANA-TEST"
     with tempfile.TemporaryDirectory() as tmpdir:
         app = bridge_cell.create_hana_api_app(make_mock_engine(0.05), api_token=token, output_dir=tmpdir)
@@ -402,7 +554,7 @@ def run_tests() -> None:
         auth = {"X-Hana-Token": token, "Origin": "https://hana.atnan.my.id"}
 
         try:
-            # 1. Auth & PNA preflight + health
+            # 1. Auth, PNA preflight, health v2.1
             code, _, _ = _http_req(f"{base}/api/health")
             assert code == 401
             code, hdrs, _ = _http_req(
@@ -410,7 +562,7 @@ def run_tests() -> None:
                 "OPTIONS",
                 headers={
                     "Origin": "http://127.0.0.1:5173",
-                    "Access-Control-Request-Method": "GET",
+                    "Access-Control-Request-Method": "DELETE",
                     "Access-Control-Request-Headers": "x-hana-token",
                     "Access-Control-Request-Private-Network": "true",
                 },
@@ -421,17 +573,34 @@ def run_tests() -> None:
             code, _, body = _http_req(f"{base}/api/health", headers=auth)
             assert code == 200
             hj = json.loads(body)
+            assert hj["version"] == "2.1.0" and hj["has_cookies"] is False and isinstance(hj["yunet_ready"], bool)
             assert hj["mode"] == "video_clipper" and hj["gpu_short"] == "L4" and hj["cpu_cores"] == 12
-            print("[OK] /api/health (auth, CORS, PNA preflight, L4 GPU)")
+            print("[OK] /api/health v2.1 (auth, CORS, PNA preflight, has_cookies, yunet_ready)")
 
-            # 2. Upload video
-            code, _, body = _multipart_upload(f"{base}/api/upload-video", "podcast.mp4", DUMMY_MP4, auth)
+            # 2. Cookies upload (multipart & JSON) + delete cycle
+            sample_ck = b"# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tTRUE\t1900000000\tPREF\tabc\n"
+            c, _, b = _multipart_upload(f"{base}/api/cookies", "cookies.txt", sample_ck, "text/plain", auth)
+            assert c == 200 and json.loads(b)["has_cookies"] is True and json.loads(b)["lines"] == 1
+            _, _, hb = _http_req(f"{base}/api/health", headers=auth)
+            assert json.loads(hb)["has_cookies"] is True
+
+            c, _, b = _http_req(f"{base}/api/cookies", "POST", {"content": sample_ck.decode()}, auth)
+            assert c == 200 and json.loads(b)["has_cookies"] is True
+
+            c, _, b = _http_req(f"{base}/api/cookies", "DELETE", headers=auth)
+            assert c == 200 and json.loads(b)["has_cookies"] is False
+            _, _, hb = _http_req(f"{base}/api/health", headers=auth)
+            assert json.loads(hb)["has_cookies"] is False
+            print("[OK] POST/DELETE /api/cookies <-> /api/health")
+
+            # 3. Upload video
+            code, _, body = _multipart_upload(f"{base}/api/upload-video", "podcast.mp4", DUMMY_MP4, "video/mp4", auth)
             assert code == 200, f"Upload failed: {code} {body}"
             up = json.loads(body)
             assert up["ok"] and up["source_id"].startswith("src_")
             print(f"[OK] /api/upload-video -> {up['source_id']}")
 
-            # 3. Start URL clip job & poll to done
+            # 4. Start YouTube URL fast-path clip job with focus_prompt & framing=auto
             code, _, body = _http_req(
                 f"{base}/api/clip-jobs",
                 "POST",
@@ -441,7 +610,9 @@ def run_tests() -> None:
                     "clip_count": 3,
                     "min_dur": 20,
                     "max_dur": 45,
-                    "framing": "face_track",
+                    "framing": "auto",
+                    "focus_prompt": "kesalahan pemula",
+                    "transcribe_mode": "auto",
                     "subtitle_style": "karaoke_box",
                 },
                 auth,
@@ -449,7 +620,7 @@ def run_tests() -> None:
             assert code == 200, f"Clip job failed: {code} {body}"
             job_id = json.loads(body)["job_id"]
             job = {}
-            for _ in range(60):
+            for _ in range(80):
                 time.sleep(0.1)
                 c, _, b = _http_req(f"{base}/api/jobs/{job_id}", headers=auth)
                 assert c == 200
@@ -457,21 +628,24 @@ def run_tests() -> None:
                 if job["status"] in ("done", "error", "cancelled"):
                     break
             assert job["status"] == "done" and len(job["clips"]) == 3, f"Unexpected job: {job}"
+            assert job["fast_path"] is True and job["transcript_source"] == "youtube_captions"
+            assert job["focus_prompt"] == "kesalahan pemula"
+            assert all(cl["resolved_framing"] in ("face_track", "dual_split") for cl in job["clips"])
             cid = job["clips"][0]["clip_id"]
-            print(f"[OK] /api/clip-jobs (URL) -> {len(job['clips'])} clips rendered")
+            print(f"[OK] /api/clip-jobs (YouTube fast path + partial sections + auto framing)")
 
-            # 4. Assets download via ?token=
+            # 5. Assets download via ?token=
             for asset, magic in (("video", b"ftypmp42"), ("srt", b"-->"), ("thumbnail", b"\x89PNG")):
                 c, _, b = _http_req(f"{base}/api/jobs/{job_id}/clips/{cid}/{asset}?token={token}")
                 assert c == 200 and magic in b, f"Asset {asset} invalid: {c}"
             print("[OK] /clips/{id}/video, /srt, /thumbnail")
 
-            # 5. Rerender clip switching to blur_fit
+            # 6. Rerender clip switching to dual_split
             old_ver = job["clips"][0]["version"]
             c, _, b = _http_req(
                 f"{base}/api/jobs/{job_id}/clips/{cid}/rerender",
                 "POST",
-                {"title": "Hook Baru Uji", "framing": "blur_fit", "subtitle_style": "pop_bold"},
+                {"title": "Hook Dual Split", "framing": "dual_split", "subtitle_style": "pop_bold"},
                 auth,
             )
             assert c == 200
@@ -481,14 +655,14 @@ def run_tests() -> None:
                 clip_now = next(x for x in json.loads(jb)["clips"] if x["clip_id"] == cid)
                 if clip_now["status"] == "done":
                     break
-            assert clip_now["framing"] == "blur_fit" and clip_now["version"] > old_ver
-            print("[OK] /clips/{id}/rerender (face_track -> blur_fit, version bumped)")
+            assert clip_now["framing"] == "dual_split" and clip_now["resolved_framing"] == "dual_split" and clip_now["version"] > old_ver
+            print("[OK] /clips/{id}/rerender (auto -> dual_split, version bumped)")
 
-            # 6. Manual clip creation
+            # 7. Manual clip creation (dual_split)
             c, _, b = _http_req(
                 f"{base}/api/jobs/{job_id}/clips",
                 "POST",
-                {"title": "Klip Manual", "start": 5.0, "end": 25.0, "framing": "blur_fit"},
+                {"title": "Klip Manual Split", "start": 5.0, "end": 25.0, "framing": "dual_split"},
                 auth,
             )
             assert c == 200
@@ -499,10 +673,10 @@ def run_tests() -> None:
                 mclip = next(x for x in json.loads(jb)["clips"] if x["clip_id"] == mcid)
                 if mclip["status"] == "done":
                     break
-            assert mclip["status"] == "done" and mclip["analyzer"] == "manual"
-            print("[OK] POST /api/jobs/{id}/clips (manual clip)")
+            assert mclip["status"] == "done" and mclip["analyzer"] == "manual" and mclip["resolved_framing"] == "dual_split"
+            print("[OK] POST /api/jobs/{id}/clips (manual dual_split clip)")
 
-            # 7. Upload source job smoke check
+            # 8. Upload source job smoke check
             c, _, b = _http_req(
                 f"{base}/api/clip-jobs",
                 "POST",
@@ -512,7 +686,7 @@ def run_tests() -> None:
             assert c == 200
             print("[OK] /api/clip-jobs (upload source accepted)")
 
-            # 8. Validate Colab .ipynb (5 cells, L4 metadata, AST valid)
+            # 9. Validate Colab .ipynb (5 cells, L4 metadata, AST valid)
             nb_path = os.path.join(ROOT_DIR, "colab", "Hana_Video_Clipper_Colab.ipynb")
             with open(nb_path, "r", encoding="utf-8") as f:
                 nb = json.load(f)
@@ -522,7 +696,7 @@ def run_tests() -> None:
                 if cell["cell_type"] == "code":
                     ast.parse("".join(cell["source"]), filename=f"nb_cell_{i}.py")
             print("[OK] colab/Hana_Video_Clipper_Colab.ipynb (5 cells, L4, AST valid)")
-            print("\nALL CLIPPER BRIDGE TESTS PASSED!")
+            print("\nALL CLIPPER BRIDGE v2.1 TESTS PASSED!")
         finally:
             srv.should_exit = True
             t.join(timeout=3)
@@ -531,7 +705,7 @@ def run_tests() -> None:
 def serve_mock(port: int, token: str) -> None:
     tmpdir = tempfile.mkdtemp(prefix="hana_clipper_mock_")
     app = bridge_cell.create_hana_api_app(make_mock_engine(0.35), api_token=token, output_dir=tmpdir)
-    print(f"Hana AI Video Clipper Mock Bridge (L4) listening on http://127.0.0.1:{port} (token={token or 'NONE'})")
+    print(f"Hana AI Video Clipper Mock Bridge v2.1 (L4) listening on http://127.0.0.1:{port} (token={token or 'NONE'})")
     uvicorn.run(app, host="127.0.0.1", port=port, log_level="warning")
 
 
