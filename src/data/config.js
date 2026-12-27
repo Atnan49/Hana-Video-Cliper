@@ -40,7 +40,8 @@ export const LANGUAGE_OPTIONS = [
 ];
 
 export const QUALITY_OPTIONS = [
-  { key: 'hd', label: 'HD 1080×1920' },
+  { key: 'uhd', label: '4K 2160×3840 (Ultra Tajam)' },
+  { key: 'hd', label: 'HD 1080×1920 (Rekomendasi)' },
   { key: 'draft', label: 'Cepat 720×1280' },
 ];
 

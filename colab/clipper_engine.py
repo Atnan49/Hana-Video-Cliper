@@ -852,8 +852,9 @@ def download_clip_sections(
     reference_audio_path: Optional[str] = None,
     cookies_path: Optional[str] = None,
     on_progress: Optional[Callable[[float, str], None]] = None,
+    max_height: int = 1080,
 ) -> List[Dict[str, Any]]:
-    """Download only the needed timestamp spans at up to 1080p MP4."""
+    """Download only the needed timestamp spans at up to 1080p or 4K (2160p) MP4."""
     os.makedirs(cache_dir, exist_ok=True)
     if not shutil.which("yt-dlp"):
         raise RuntimeError("yt-dlp belum terpasang.")
@@ -862,13 +863,18 @@ def download_clip_sections(
     if not merged:
         return []
 
+    target_h = 2160 if int(max_height or 1080) >= 2160 else 1080
+    res_tag = "_4k" if target_h >= 2160 else ""
+    fmt_main = f"bv*[height<={target_h}][height>=720]+ba/bv*[height<={target_h}]+ba/b[height<={target_h}][vcodec!=none]/best[vcodec!=none]"
+    sort_arg = f"res:{target_h},fps,codec:h264:vp9:av1,br"
+
     vid = extract_youtube_id(url) or "clip"
     js_args = _detect_ytdlp_js_runtime()
     ck = ["--cookies", cookies_path] if (cookies_path and os.path.isfile(cookies_path)) else []
     results: List[Dict[str, Any]] = []
 
     for idx, (s, e) in enumerate(merged, start=1):
-        sec_path = os.path.join(cache_dir, f"sec_{vid}_{int(s)}_{int(e)}.mp4")
+        sec_path = os.path.join(cache_dir, f"sec_{vid}_{int(s)}_{int(e)}{res_tag}.mp4")
         if os.path.isfile(sec_path) and (os.path.getsize(sec_path) <= 10000 or not has_video_stream(sec_path)):
             try:
                 os.remove(sec_path)
@@ -876,25 +882,26 @@ def download_clip_sections(
                 pass
         if not (os.path.isfile(sec_path) and os.path.getsize(sec_path) > 10000):
             if on_progress:
-                on_progress(56.0 + (idx - 1) * (10.0 / len(merged)), f"Mengunduh potongan video {idx}/{len(merged)} ({int(s)}d–{int(e)}d)...")
+                q_lbl = "4K" if target_h >= 2160 else "HD"
+                on_progress(56.0 + (idx - 1) * (10.0 / len(merged)), f"Mengunduh potongan {q_lbl} {idx}/{len(merged)} ({int(s)}d–{int(e)}d)...")
             attempts = [
-                [*ck, "-f", "bv*[height<=1080][height>=720]+ba/bv*[height<=1080]+ba/b[height<=1080][vcodec!=none]/best[vcodec!=none]"],
-                [*ck, "--extractor-args", "youtube:player_client=android,tv_simply", "-f", "bv*[height<=1080][height>=720]+ba/bv*[height<=1080]+ba/b[height<=1080][vcodec!=none]/best[vcodec!=none]"],
-                ["-f", "b[height<=1080][vcodec!=none]/b[height<=720][vcodec!=none]/best[vcodec!=none]"],
+                [*ck, "-f", fmt_main],
+                [*ck, "--extractor-args", "youtube:player_client=android,tv_simply", "-f", fmt_main],
+                ["-f", f"b[height<={target_h}][vcodec!=none]/b[height<=720][vcodec!=none]/best[vcodec!=none]"],
             ]
             ok = False
             last_err = ""
             for extra in attempts:
-                _cleanup_partial_downloads(cache_dir, prefix=f"sec_{vid}_{int(s)}_{int(e)}.")
+                _cleanup_partial_downloads(cache_dir, prefix=f"sec_{vid}_{int(s)}_{int(e)}{res_tag}.")
                 cmd = [
                     "yt-dlp", "--no-playlist", "--no-warnings", "--force-ipv4",
                     "--retries", "3", "--fragment-retries", "3",
                     "--download-sections", f"*{s:.2f}-{e:.2f}",
-                    "-S", "res:1080,fps,codec:h264:vp9:av1,br",
+                    "-S", sort_arg,
                     "--merge-output-format", "mp4",
                     *js_args, *extra, "-o", sec_path, url,
                 ]
-                res = subprocess.run(cmd, capture_output=True, text=True, timeout=240)
+                res = subprocess.run(cmd, capture_output=True, text=True, timeout=300 if target_h >= 2160 else 240)
                 if res.returncode == 0 and os.path.isfile(sec_path) and os.path.getsize(sec_path) > 10000:
                     if has_video_stream(sec_path):
                         ok = True
@@ -917,6 +924,7 @@ def download_clip_sections(
             "cover_start": round(min(aligned_start, s), 2),
             "end": round(aligned_start + sec_dur, 2),
             "path": sec_path,
+            "max_height": target_h,
         })
     return results
 
@@ -927,11 +935,17 @@ def download_video_url(
     cookies_path: Optional[str] = None,
     cache_dir: str = "",
     on_progress: Optional[Callable[[float, str], None]] = None,
+    max_height: int = 1080,
 ) -> Dict[str, Any]:
-    """Download full video (up to 1080p MP4) with caching, JS runtime, cookies fallback & retries."""
+    """Download full video (up to 1080p or 4K 2160p MP4) with caching, JS runtime, cookies fallback & retries."""
     clean_url = str(url or "").strip()
     if not re.match(r"^https?://", clean_url, re.IGNORECASE):
         raise RuntimeError("Link video tidak valid. Gunakan URL yang diawali https:// atau http://.")
+
+    target_h = 2160 if int(max_height or 1080) >= 2160 else 1080
+    res_tag = "_4k" if target_h >= 2160 else ""
+    fmt_main = f"bv*[height<={target_h}][height>=720]+ba/bv*[height<={target_h}]+ba/b[height<={target_h}][vcodec!=none]/best[vcodec!=none]"
+    sort_arg = f"res:{target_h},fps,codec:h264:vp9:av1,br"
 
     target_dir = cache_dir or out_dir
     os.makedirs(target_dir, exist_ok=True)
@@ -939,7 +953,7 @@ def download_video_url(
 
     # Reuse cached full MP4 if already downloaded and contains a valid video stream
     if vid:
-        cached_mp4 = os.path.join(target_dir, f"source_{vid}.mp4")
+        cached_mp4 = os.path.join(target_dir, f"source_{vid}{res_tag}.mp4")
         if os.path.isfile(cached_mp4):
             if os.path.getsize(cached_mp4) > 20000 and has_video_stream(cached_mp4):
                 os.utime(cached_mp4, None)
@@ -961,7 +975,7 @@ def download_video_url(
     if not shutil.which("yt-dlp"):
         raise RuntimeError("yt-dlp belum terpasang di runtime Colab. Jalankan ulang Cell 1.")
 
-    prefix = f"source_{vid}" if vid else "source"
+    prefix = f"source_{vid}{res_tag}" if vid else f"source{res_tag}"
     out_tpl = os.path.join(target_dir, f"{prefix}.%(ext)s")
     js_args = _detect_ytdlp_js_runtime()
     active_ck = cookies_path or resolve_cookies_path()
@@ -970,19 +984,19 @@ def download_video_url(
     base_cmd = [
         "yt-dlp", "--no-playlist", "--newline", "--no-warnings", "--force-ipv4",
         "--retries", "4", "--fragment-retries", "4",
-        "-S", "res:1080,fps,codec:h264:vp9:av1,br",
+        "-S", sort_arg,
         "--merge-output-format", "mp4", "--write-info-json", *js_args,
     ]
 
     is_youtube = bool(re.search(r"(youtube\.com|youtu\.be)", clean_url, re.IGNORECASE))
     if is_youtube:
         attempts: List[Tuple[str, List[str]]] = [
-            ("default", [*cookie_args, "-f", "bv*[height<=1080][height>=720]+ba/bv*[height<=1080]+ba/b[height<=1080][vcodec!=none]/best[vcodec!=none]"]),
-            ("android,tv_simply", [*cookie_args, "--extractor-args", "youtube:player_client=android,tv_simply", "-f", "bv*[height<=1080][height>=720]+ba/bv*[height<=1080]+ba/b[height<=1080][vcodec!=none]/best[vcodec!=none]"]),
-            ("single-stream", ["--extractor-args", "youtube:player_client=default,-web_embedded", "-f", "b[height<=1080][vcodec!=none]/b[height<=720][vcodec!=none]/best[vcodec!=none]"]),
+            ("default", [*cookie_args, "-f", fmt_main]),
+            ("android,tv_simply", [*cookie_args, "--extractor-args", "youtube:player_client=android,tv_simply", "-f", fmt_main]),
+            ("single-stream", ["--extractor-args", "youtube:player_client=default,-web_embedded", "-f", f"b[height<={target_h}][vcodec!=none]/b[height<=720][vcodec!=none]/best[vcodec!=none]"]),
         ]
     else:
-        attempts = [("default", [*cookie_args, "-f", "bv*[height<=1080][height>=720]+ba/bv*[height<=1080]+ba/b[height<=1080][vcodec!=none]/best[vcodec!=none]"])]
+        attempts = [("default", [*cookie_args, "-f", fmt_main])]
 
     if on_progress:
         on_progress(5.0, "Mengunduh video dari link sumber...")
@@ -2489,8 +2503,10 @@ def render_clip_assets(
     sub_pos = str(clip_cfg.get("subtitle_pos") or "bottom_safe").lower()
     show_subs = bool(clip_cfg.get("show_subtitles", True))
     show_hook = bool(clip_cfg.get("show_hook_title", False))
-    is_draft = str(clip_cfg.get("quality") or "hd").lower() == "draft"
-    out_w, out_h = (720, 1280) if is_draft else (WIDTH, HEIGHT)
+    quality_key = str(clip_cfg.get("quality") or "hd").lower()
+    is_draft = quality_key == "draft"
+    is_uhd = quality_key == "uhd"
+    out_w, out_h = (720, 1280) if is_draft else ((2160, 3840) if is_uhd else (WIDTH, HEIGHT))
     title = str(clip_cfg.get("title") or "").strip()
 
     out_mp4 = os.path.join(out_dir, "clip.mp4")
@@ -2538,13 +2554,14 @@ def render_clip_assets(
 
     src_fps = float(probed.get("fps") or 30.0)
     out_fps = 60 if src_fps >= 50.0 else 30
+    blur_sigma = int(round(36 * (out_h / 1920.0)))
 
     filters: List[str] = []
     if resolved_framing == "blur_fit":
         filters.append(
             f"[0:v]setpts=PTS-STARTPTS,split=2[bg][fg];"
             f"[bg]scale={out_w}:{out_h}:force_original_aspect_ratio=increase,"
-            f"crop={out_w}:{out_h},gblur=sigma=36,eq=brightness=-0.22:contrast=1.04:saturation=0.85[bgb];"
+            f"crop={out_w}:{out_h},gblur=sigma={blur_sigma},eq=brightness=-0.22:contrast=1.04:saturation=0.85[bgb];"
             f"[fg]scale={out_w}:{out_h}:force_original_aspect_ratio=decrease:flags=lanczos+accurate_rnd+full_chroma_int,"
             f"unsharp=5:5:0.5:3:3:0.0[fgs];"
             f"[bgb][fgs]overlay=(W-w)/2:(H-h)/2[v0]"
@@ -2592,24 +2609,27 @@ def render_clip_assets(
     cur_label = "vout"
 
     gop = out_fps * 2
+    max_rate = "35M" if is_uhd else ("8M" if is_draft else "16M")
+    buf_size = "70M" if is_uhd else ("16M" if is_draft else "32M")
+    level_args = ["-level:v", "5.2"] if is_uhd else []
     encoder_name = "h264_nvenc" if has_nvenc else "libx264"
     v_args = (
         (
-            ["-c:v", "h264_nvenc", "-preset", "p4", "-rc", "vbr", "-cq", "21", "-b:v", "0", "-maxrate", "8M", "-bufsize", "16M", "-g", str(gop)]
+            ["-c:v", "h264_nvenc", "-preset", "p4", "-rc", "vbr", "-cq", "21", "-b:v", "0", "-maxrate", max_rate, "-bufsize", buf_size, "-g", str(gop)]
             if is_draft
             else [
-                "-c:v", "h264_nvenc", "-preset", "p5", "-tune", "hq", "-profile:v", "high",
-                "-rc", "vbr", "-cq", "17", "-b:v", "0", "-maxrate", "16M", "-bufsize", "32M",
+                "-c:v", "h264_nvenc", "-preset", "p5", "-tune", "hq", "-profile:v", "high", *level_args,
+                "-rc", "vbr", "-cq", "17", "-b:v", "0", "-maxrate", max_rate, "-bufsize", buf_size,
                 "-spatial-aq", "1", "-temporal-aq", "1", "-rc-lookahead", "20", "-bf", "2", "-g", str(gop),
             ]
         )
         if has_nvenc
         else (
-            ["-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-maxrate", "8M", "-bufsize", "16M", "-g", str(gop)]
+            ["-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-maxrate", max_rate, "-bufsize", buf_size, "-g", str(gop)]
             if is_draft
             else [
-                "-c:v", "libx264", "-preset", "medium", "-tune", "film", "-profile:v", "high",
-                "-crf", "17", "-maxrate", "16M", "-bufsize", "32M", "-g", str(gop),
+                "-c:v", "libx264", "-preset", "medium", "-tune", "film", "-profile:v", "high", *level_args,
+                "-crf", "17", "-maxrate", max_rate, "-bufsize", buf_size, "-g", str(gop),
             ]
         )
     )
@@ -2639,9 +2659,9 @@ def render_clip_assets(
     if res.returncode != 0 and has_nvenc and not is_stream_or_filter_err:
         encoder_name = "libx264"
         fb_args = (
-            ["-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-maxrate", "8M", "-bufsize", "16M", "-g", str(gop)]
+            ["-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-maxrate", max_rate, "-bufsize", buf_size, "-g", str(gop)]
             if is_draft
-            else ["-c:v", "libx264", "-preset", "medium", "-tune", "film", "-profile:v", "high", "-crf", "17", "-maxrate", "16M", "-bufsize", "32M", "-g", str(gop)]
+            else ["-c:v", "libx264", "-preset", "medium", "-tune", "film", "-profile:v", "high", *level_args, "-crf", "17", "-maxrate", max_rate, "-bufsize", buf_size, "-g", str(gop)]
         )
         res = subprocess.run(_build_cmd(fb_args), capture_output=True, text=True)
         err_txt = (res.stderr or "").strip()

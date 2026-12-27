@@ -82,7 +82,7 @@ export function mountLanding(root, { onOpenStudio, onOpenColab }) {
             <button type="button" class="btn btn-secondary" data-action="open-upload">${svgUpload(14)} Unggah File Video</button>
             <button type="button" class="btn btn-ghost" data-action="open-colab">Hubungkan Colab ${svgExternal(10)}</button>
           </div>
-          <div class="lp-spec-strip">Caption/Audio First &nbsp;·&nbsp; Heatmap + FFT 2–4 kHz &nbsp;·&nbsp; YuNet Dual Split &nbsp;·&nbsp; 1080×1920 MP4</div>
+          <div class="lp-spec-strip">Caption/Audio First &nbsp;·&nbsp; Heatmap + FFT 2–4 kHz &nbsp;·&nbsp; YuNet Dual Split &nbsp;·&nbsp; 1080p / 4K MP4</div>
         </div>
 
         <div class="lp-showcase" aria-label="Ilustrasi hasil klip pendek">

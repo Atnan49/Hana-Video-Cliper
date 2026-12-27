@@ -32,7 +32,7 @@ UPLOAD_CHUNK_BYTES = 1024 * 1024  # 1 MB
 VALID_FRAMINGS = ("auto", "face_track", "dual_split", "blur_fit")
 VALID_SUB_STYLES = ("karaoke_box", "pop_bold", "minimal_clean")
 VALID_SUB_POS = ("bottom_safe", "mid_lower")
-VALID_QUALITIES = ("hd", "draft")
+VALID_QUALITIES = ("uhd", "hd", "draft")
 VALID_TRANSCRIBE_MODES = ("auto", "whisper")
 DEFAULT_YUNET_PATH = "/usr/local/share/hana/face_detection_yunet_2023mar.onnx"
 
@@ -156,7 +156,7 @@ def _read_srt_preview(srt_path: str) -> str:
         return ""
 
 
-def _call_download_video(engine: Dict[str, Any], url: str, out_dir: str, cookies_path: Optional[str], cache_dir: str, on_progress):
+def _call_download_video(engine: Dict[str, Any], url: str, out_dir: str, cookies_path: Optional[str], cache_dir: str, on_progress, max_height: int = 1080):
     fn = engine["download_video_url"]
     try:
         params = inspect.signature(fn).parameters
@@ -167,7 +167,27 @@ def _call_download_video(engine: Dict[str, Any], url: str, out_dir: str, cookies
         kwargs["cookies_path"] = cookies_path
     if "cache_dir" in params:
         kwargs["cache_dir"] = cache_dir
+    if "max_height" in params:
+        kwargs["max_height"] = max_height
     return fn(url, out_dir, **kwargs)
+
+
+def _call_download_sections(engine: Dict[str, Any], url: str, ranges, cache_dir: str, duration: float, reference_audio_path: Optional[str], cookies_path: Optional[str], on_progress=None, max_height: int = 1080):
+    fn = engine["download_clip_sections"]
+    try:
+        params = inspect.signature(fn).parameters
+    except Exception:
+        params = {}
+    kwargs: Dict[str, Any] = {
+        "duration": duration,
+        "reference_audio_path": reference_audio_path,
+        "cookies_path": cookies_path,
+    }
+    if on_progress is not None:
+        kwargs["on_progress"] = on_progress
+    if "max_height" in params:
+        kwargs["max_height"] = max_height
+    return fn(url, ranges, cache_dir, **kwargs)
 
 
 def _call_render_clip(
@@ -944,6 +964,7 @@ def create_hana_api_app(
                         jobs[job_id]["analyzer"] = clips_state[0]["analyzer"] if clips_state else "local_l4_scorer"
 
                     # --- Fast Path Video Acquisition: Partial Sections vs Full Fallback ---
+                    target_max_h = 2160 if quality == "uhd" else 1080
                     if used_fast_path and not video_path and clips_state:
                         dl_sections_fn = engine.get("download_clip_sections")
                         ref_audio = ""
@@ -951,9 +972,10 @@ def create_hana_api_app(
                             ref_audio = str(jobs[job_id].get("audio_path") or "")
                         if total_dur >= fast_min_dur and callable(dl_sections_fn):
                             try:
-                                _set("render", 56.0, "Mengunduh hanya potongan momen terpilih (mode hemat)...")
+                                _set("render", 56.0, "Mengunduh potongan momen 4K terpilih..." if target_max_h >= 2160 else "Mengunduh hanya potongan momen terpilih (mode hemat)...")
                                 ranges = [(float(c["start"]), float(c["end"])) for c in clips_state]
-                                secs = dl_sections_fn(
+                                secs = _call_download_sections(
+                                    engine,
                                     video_url,
                                     ranges,
                                     cache_dir,
@@ -961,6 +983,7 @@ def create_hana_api_app(
                                     reference_audio_path=ref_audio if (ref_audio and os.path.isfile(ref_audio)) else None,
                                     cookies_path=cookies_path,
                                     on_progress=lambda p, m: _set("render", p, m),
+                                    max_height=target_max_h,
                                 )
                                 with state_lock:
                                     jobs[job_id]["sections"] = secs
@@ -970,7 +993,7 @@ def create_hana_api_app(
                         with state_lock:
                             has_secs = bool(jobs[job_id].get("sections"))
                         if not has_secs:
-                            _set("render", 56.0, "Mengunduh video penuh untuk merender klip...")
+                            _set("render", 56.0, "Mengunduh video penuh 4K untuk merender klip..." if target_max_h >= 2160 else "Mengunduh video penuh untuk merender klip...")
                             src_info = _call_download_video(
                                 engine,
                                 video_url,
@@ -978,6 +1001,7 @@ def create_hana_api_app(
                                 cookies_path=cookies_path,
                                 cache_dir=cache_dir,
                                 on_progress=lambda p, m: _set("render", 56.0 + max(0.0, min(1.0, (p - 5.0) / 20.0)) * 8.0, m),
+                                max_height=target_max_h,
                             )
                             video_path = src_info["path"]
                             with state_lock:
