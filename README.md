@@ -2,6 +2,7 @@
 
 Studio web statis untuk mengubah **video panjang** (upload file MP4/MOV/MKV atau tempel link YouTube/TikTok) menjadi **klip pendek vertikal 9:16 (1080×1920)** siap upload, ditenagai **Google Colab L4 GPU** milikmu sendiri melalui Cloudflare Quick Tunnel.
 
+- **Website Live**: [hana.atnan.my.id](https://hana.atnan.my.id/)
 - **Notebook Colab**: [Clliper Video](https://colab.research.google.com/drive/1sScRaLWRkIhq4qBEq2Uc901YCl3ivaHn) (4 cell siap pakai untuk L4 GPU)
 - **Hosting Frontend**: Siap di-deploy sebagai situs statis di GitHub Pages / Vercel
 

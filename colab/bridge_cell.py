@@ -7,7 +7,7 @@ PAKAI_TOKEN = True  # @param {type:"boolean"}
 TOKEN_KUSTOM = ""  # @param {type:"string"}
 GEMINI_API_KEY = ""  # @param {type:"string"}
 WHISPER_MODEL = "medium"  # @param ["small", "medium", "large-v3-turbo"]
-STUDIO_URL = "https://atnan49.github.io/Hana-Video-Cliper/"  # @param {type:"string"}
+STUDIO_URL = "https://hana.atnan.my.id/"  # @param {type:"string"}
 
 import hmac
 import inspect
@@ -845,7 +845,7 @@ def _run_colab_bridge() -> None:
         encoder_label = f"CPU (libx264) · {cpu_cores} CPU"
 
     gemini_label = "Aktif (Gemini API)" if engine_ctx["GEMINI_API_KEY"] else "Lokal L4 (Tanpa API Key)"
-    studio_base = STUDIO_URL.strip() or "https://atnan49.github.io/Hana-Video-Cliper/"
+    studio_base = (STUDIO_URL.strip() or "https://hana.atnan.my.id/").rstrip("/") + "/"
     magic_hash = f"#colab={urllib.parse.quote(tunnel_url, safe='')}"
     if token:
         magic_hash += f"&token={urllib.parse.quote(token, safe='')}"

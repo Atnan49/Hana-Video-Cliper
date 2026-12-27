@@ -350,7 +350,7 @@ def run_tests() -> None:
             time.sleep(0.05)
 
         base = f"http://127.0.0.1:{port}"
-        auth = {"X-Hana-Token": token, "Origin": "https://atnan49.github.io"}
+        auth = {"X-Hana-Token": token, "Origin": "https://hana.atnan.my.id"}
 
         try:
             # 1. Auth & PNA preflight + health
