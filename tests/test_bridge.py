@@ -747,10 +747,10 @@ def run_tests() -> None:
             print(f"[OK] /api/clip-jobs (YouTube fast path + partial sections + auto framing)")
 
             # 5. Assets download via ?token=
-            for asset, magic in (("video", b"ftypmp42"), ("srt", b"-->"), ("thumbnail", b"\x89PNG")):
+            for asset, magic in (("preview", b"ftypmp42"), ("video", b"ftypmp42"), ("srt", b"-->"), ("thumbnail", b"\x89PNG")):
                 c, _, b = _http_req(f"{base}/api/jobs/{job_id}/clips/{cid}/{asset}?token={token}")
                 assert c == 200 and magic in b, f"Asset {asset} invalid: {c}"
-            print("[OK] /clips/{id}/video, /srt, /thumbnail")
+            print("[OK] /clips/{id}/preview, /video, /srt, /thumbnail")
 
             # 6. Rerender clip switching to dual_split
             old_ver = job["clips"][0]["version"]

@@ -2676,9 +2676,43 @@ def render_clip_assets(
         capture_output=True, text=True,
     )
 
+    # Lightweight faststart streaming proxy for instant, buffer-free browser preview over Cloudflare Tunnel
+    out_preview = os.path.join(out_dir, "clip_preview.mp4")
+    prev_enc = (
+        ["-c:v", "h264_nvenc", "-preset", "p2", "-rc", "vbr", "-cq", "29", "-b:v", "0", "-maxrate", "1200k", "-bufsize", "2400k", "-g", "60"]
+        if encoder_name == "h264_nvenc"
+        else ["-c:v", "libx264", "-preset", "veryfast", "-crf", "29", "-maxrate", "1200k", "-bufsize", "2400k", "-g", "60"]
+    )
+    prev_audio = ["-c:a", "aac", "-b:a", "96k", "-ar", "44100"] if probed.get("has_audio", True) else ["-an"]
+    prev_cmd = [
+        "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+        "-i", out_mp4,
+        "-vf", "scale=540:960:flags=bilinear,fps=30",
+        *prev_enc,
+        "-pix_fmt", "yuv420p",
+        *prev_audio,
+        "-movflags", "+faststart",
+        out_preview,
+    ]
+    prev_res = subprocess.run(prev_cmd, capture_output=True, text=True)
+    if prev_res.returncode != 0 and encoder_name == "h264_nvenc":
+        prev_cmd_cpu = [
+            "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+            "-i", out_mp4,
+            "-vf", "scale=540:960:flags=bilinear,fps=30",
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "29", "-maxrate", "1200k", "-bufsize", "2400k", "-g", "60",
+            "-pix_fmt", "yuv420p",
+            *prev_audio,
+            "-movflags", "+faststart",
+            out_preview,
+        ]
+        prev_res = subprocess.run(prev_cmd_cpu, capture_output=True, text=True)
+    preview_path = out_preview if (prev_res.returncode == 0 and os.path.isfile(out_preview) and os.path.getsize(out_preview) > 0) else out_mp4
+
     size_mb = round(os.path.getsize(out_mp4) / (1024 * 1024), 2) if os.path.exists(out_mp4) else 0.0
     return {
         "video_path": out_mp4,
+        "preview_path": preview_path,
         "srt_path": out_srt,
         "thumbnail_path": out_thumb,
         "size_mb": size_mb,

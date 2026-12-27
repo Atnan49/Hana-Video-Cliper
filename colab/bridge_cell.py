@@ -402,6 +402,7 @@ def create_hana_api_app(
                     clip["version"] = int(clip.get("version", 1)) + 1
                     clip["files"] = {
                         "video": res.get("video_path", ""),
+                        "preview": res.get("preview_path") or res.get("video_path", ""),
                         "srt": res.get("srt_path", ""),
                         "thumbnail": res.get("thumbnail_path", ""),
                     }
@@ -1087,6 +1088,7 @@ def create_hana_api_app(
                             clip["srt_preview"] = srt_preview
                             clip["files"] = {
                                 "video": res.get("video_path", ""),
+                                "preview": res.get("preview_path") or res.get("video_path", ""),
                                 "srt": res.get("srt_path", ""),
                                 "thumbnail": res.get("thumbnail_path", ""),
                             }
@@ -1244,11 +1246,23 @@ def create_hana_api_app(
             clip = _find_clip(job, clip_id)
             if not clip:
                 raise HTTPException(status_code=404, detail="Klip tidak ditemukan.")
-            path = clip.get("files", {}).get(asset_key)
+            files = clip.get("files", {})
+            path = files.get(asset_key)
+            if asset_key == "preview" and (not path or not os.path.exists(path)):
+                path = files.get("video")
             fname = f"{_sanitize_stem(clip.get('title'), 'hana_clip')}{ext}"
         if not path or not os.path.exists(path):
             raise HTTPException(status_code=404, detail=f"File {asset_key} belum tersedia.")
-        return FileResponse(path, media_type=media_type, filename=fname)
+        return FileResponse(
+            path,
+            media_type=media_type,
+            filename=fname,
+            headers={"Cache-Control": "private, max-age=3600"},
+        )
+
+    @app.get("/api/jobs/{job_id}/clips/{clip_id}/preview")
+    def get_clip_preview(job_id: str, clip_id: str, _: None = Depends(verify_auth)):
+        return _serve_clip_asset(job_id, clip_id, "preview", "video/mp4", "_preview.mp4")
 
     @app.get("/api/jobs/{job_id}/clips/{clip_id}/video")
     def get_clip_video(job_id: str, clip_id: str, _: None = Depends(verify_auth)):

@@ -34,6 +34,10 @@ export function renderClipsWorkbench(container, { onRerenderClip, onCreateManual
   const isRendering = clip?.status === 'rendering';
   const maxDur = Math.max(10, Number(state.job.source?.duration || 3600));
 
+  const previewUrl =
+    clip && clip.status === 'done'
+      ? buildClipAssetUrl(state.colab.url, state.colab.token, state.job.jobId, clip.clip_id, 'preview', clip.version)
+      : '';
   const videoUrl =
     clip && clip.status === 'done'
       ? buildClipAssetUrl(state.colab.url, state.colab.token, state.job.jobId, clip.clip_id, 'video', clip.version)
@@ -194,7 +198,7 @@ export function renderClipsWorkbench(container, { onRerenderClip, onCreateManual
         <div class="st-monitor-frame clip-monitor-frame">
           ${
             clip?.status === 'done'
-              ? `<video id="clip-video-player" src="${videoUrl}" poster="${thumbUrl}" controls playsinline preload="metadata"></video>`
+              ? `<video id="clip-video-player" src="${previewUrl}" poster="${thumbUrl}" controls playsinline preload="auto"></video>`
               : clip?.status === 'rendering'
                 ? `<div class="clip-monitor-state"><span class="status-dot is-live"></span><span>Merender klip ${esc(framingShort(clip.framing))}...</span></div>`
                 : `<div class="clip-monitor-state is-error"><span>${esc(clip?.error || 'Klip belum tersedia.')}</span></div>`
@@ -261,6 +265,16 @@ export function renderClipsWorkbench(container, { onRerenderClip, onCreateManual
   });
 
   container.querySelector('#btn-clip-safezone')?.addEventListener('click', toggleSafeZone);
+
+  const playerEl = container.querySelector('#clip-video-player');
+  if (playerEl && previewUrl && videoUrl) {
+    playerEl.addEventListener('error', () => {
+      if (playerEl.dataset.fallbackTried === '1') return;
+      playerEl.dataset.fallbackTried = '1';
+      playerEl.src = videoUrl;
+      playerEl.load();
+    });
+  }
 
   container.querySelectorAll('[data-ctab]').forEach((btn) => {
     btn.addEventListener('click', () => setInspectorTab(btn.dataset.ctab));
