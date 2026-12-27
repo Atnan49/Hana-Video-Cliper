@@ -118,8 +118,10 @@ function updateColabStatus() {
     colabLabelEl.textContent = 'Memeriksa...';
     colabBtnEl.title = 'Memeriksa koneksi Google Colab';
   } else if (c.connected) {
-    colabLabelEl.textContent = c.info?.gpu_nvenc ? 'Colab T4' : 'Colab CPU';
-    colabBtnEl.title = `Terhubung: ${c.info?.encoder || 'engine aktif'} (${c.info?.cpu_cores || '?'} CPU)`;
+    const gpuTag = c.info?.gpu_short || (c.info?.gpu_nvenc ? 'GPU' : 'CPU');
+    const gpuFull = c.info?.gpu_name || (c.info?.gpu_nvenc ? 'NVIDIA GPU' : 'CPU');
+    colabLabelEl.textContent = `Colab ${gpuTag}`;
+    colabBtnEl.title = `Terhubung: ${gpuFull} · ${c.info?.encoder || 'engine aktif'} (${c.info?.cpu_cores || '?'} CPU)`;
   } else {
     colabLabelEl.textContent = 'Hubungkan';
     colabBtnEl.title = 'Hubungkan runtime Google Colab GPU';

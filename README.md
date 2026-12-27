@@ -1,6 +1,6 @@
 # Hana Video Clipper
 
-Studio web statis untuk merakit video animasi vertikal **9:16 (1080×1920)** langsung di browser dengan preview instan, lalu merendernya menggunakan **Google Colab GPU (T4)** milikmu sendiri melalui Cloudflare Quick Tunnel.
+Studio web statis untuk merakit video animasi vertikal **9:16 (1080×1920)** langsung di browser dengan preview instan, lalu merendernya menggunakan **Google Colab GPU (L4 / T4)** milikmu sendiri melalui Cloudflare Quick Tunnel.
 
 - **Notebook Colab**: [Clliper Video](https://colab.research.google.com/drive/1sScRaLWRkIhq4qBEq2Uc901YCl3ivaHn) (sudah dilengkapi **Cell 9 — API Bridge**)
 - **Hosting Frontend**: Siap di-deploy sebagai situs statis di GitHub Pages atau Vercel (tanpa backend berbayar)
@@ -20,7 +20,7 @@ Studio web statis untuk merakit video animasi vertikal **9:16 (1080×1920)** lan
 Browser Studio (GitHub Pages / Vercel)
         │
         ▼  HTTPS (Cloudflare Quick Tunnel + X-Hana-Token)
-Google Colab T4 GPU (FastAPI Bridge — Cell 9)
+Google Colab L4 / T4 GPU (FastAPI Bridge — Cell 9)
         │
         ▼  Pillow + edge-tts + FFmpeg (h264_nvenc)
 Output: Video MP4 (1080×1920) · Subtitle .SRT · Cover PNG
@@ -28,9 +28,9 @@ Output: Video MP4 (1080×1920) · Subtitle .SRT · Cover PNG
 
 ## Cara Menghubungkan Google Colab (3 Langkah)
 
-1. Buka notebook [Clliper Video](https://colab.research.google.com/drive/1sScRaLWRkIhq4qBEq2Uc901YCl3ivaHn), pastikan runtime menggunakan **T4 GPU** (*Runtime → Change runtime type → T4 GPU*).
+1. Buka notebook [Clliper Video](https://colab.research.google.com/drive/1sScRaLWRkIhq4qBEq2Uc901YCl3ivaHn), pastikan runtime menggunakan **L4 GPU / T4 GPU** (*Runtime → Change runtime type → L4 GPU / T4 GPU*).
 2. Jalankan semua sel (**Run All**) hingga **Cell 9 (API Bridge)**. Cell 9 akan membuka Cloudflare Quick Tunnel gratis (tanpa akun/token Cloudflare) serta menampilkan **URL Tunnel**, **Token Sesi**, dan **Magic Link**.
-3. Klik **Hubungkan** di pojok kanan atas Studio, tempel URL & Token dari Cell 9 (atau buka Magic Link langsung). Setelah titik indikator menyala hijau (`Colab T4`), klik **Render** untuk menghasilkan MP4, `.SRT`, dan cover PNG.
+3. Klik **Hubungkan** di pojok kanan atas Studio, tempel URL & Token dari Cell 9 (atau buka Magic Link langsung). Setelah titik indikator menyala hijau (`Colab L4`), klik **Render** untuk menghasilkan MP4, `.SRT`, dan cover PNG.
 
 > Salinan mandiri kode Cell 9 tersedia di [colab/bridge_cell.py](colab/bridge_cell.py) dan salinan notebook lengkap di [colab/Hana_Video_Clipper_Colab.ipynb](colab/Hana_Video_Clipper_Colab.ipynb).
 

@@ -67,6 +67,42 @@ def _sanitize_filename(name: str, default_ext: str = "") -> str:
     return f"{safe_stem}{safe_ext}"
 
 
+def _detect_gpu_name(engine: Dict[str, Any]) -> str:
+    explicit = str(engine.get("GPU_NAME") or "").strip()
+    if explicit:
+        return explicit
+    if "_DETECTED_GPU_NAME" in engine:
+        return str(engine.get("_DETECTED_GPU_NAME") or "")
+    detected = ""
+    try:
+        res = subprocess.run(
+            ["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"],
+            capture_output=True,
+            text=True,
+            timeout=2,
+        )
+        if res.returncode == 0 and res.stdout:
+            for line in res.stdout.splitlines():
+                line = line.strip()
+                if line:
+                    detected = line
+                    break
+    except Exception:
+        detected = ""
+    engine["_DETECTED_GPU_NAME"] = detected
+    return detected
+
+
+def _short_gpu_name(gpu_name: str, has_nvenc: bool) -> str:
+    raw = str(gpu_name or "").strip()
+    m = re.search(r"\b(H100|A100|L40S|L40|L4|T4|V100|P100|A10G|K80|RTX\s*\d{3,4}(?:\s*Ti)?)\b", raw, re.IGNORECASE)
+    if m:
+        return re.sub(r"\s+", "", m.group(1)).upper()
+    if raw and len(raw) <= 10:
+        return raw
+    return "GPU" if has_nvenc else "CPU"
+
+
 def _build_storyboard_png_bytes(engine: Dict[str, Any], project: Dict[str, Any], show_safe_zone: bool = False) -> bytes:
     from PIL import Image, ImageDraw
 
@@ -282,9 +318,10 @@ def _default_render_with_progress(
     ]
 
     total_frames = max(1, int(math.ceil(total_dur * fps)))
-    workers = max(2, min(4, (os.cpu_count() or 2)))
-    batch_size = workers * 3
-    on_progress("frames", 38.0, f"Merender 0/{total_frames} frame ({encoder_name})...")
+    cpu_cores = int(engine.get("CPU_CORES", os.cpu_count() or 2))
+    workers = max(2, min(8, cpu_cores))
+    batch_size = min(16, workers * 2)
+    on_progress("frames", 38.0, f"Merender 0/{total_frames} frame ({encoder_name} · {workers} worker)...")
 
     proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE)
     render_tl = engine["_render_timeline_frame"]
@@ -309,7 +346,7 @@ def _default_render_with_progress(
                     proc.stdin.write(raw)
                     done_frames += 1
                 pct = 38.0 + (60.0 * done_frames / total_frames)
-                on_progress("frames", pct, f"Merender {done_frames}/{total_frames} frame ({encoder_name})...")
+                on_progress("frames", pct, f"Merender {done_frames}/{total_frames} frame ({encoder_name} · {workers} worker)...")
 
         assert proc.stdin is not None and proc.stderr is not None
         proc.stdin.close()
@@ -394,6 +431,8 @@ def create_hana_api_app(
     @app.get("/api/health")
     def health(_: None = Depends(verify_auth)):
         has_nvenc = bool(engine.get("HAS_NVENC", False))
+        gpu_name = _detect_gpu_name(engine)
+        gpu_short = _short_gpu_name(gpu_name, has_nvenc)
         find_font = engine.get("find_font")
         font_ready = bool(find_font("extrabold")) if callable(find_font) else False
         return {
@@ -401,6 +440,8 @@ def create_hana_api_app(
             "app": "Hana Video Clipper Engine",
             "version": "1.0.0",
             "gpu_nvenc": has_nvenc,
+            "gpu_name": gpu_name or ("NVIDIA GPU" if has_nvenc else "CPU"),
+            "gpu_short": gpu_short,
             "encoder": "h264_nvenc" if has_nvenc else "libx264",
             "cpu_cores": int(engine.get("CPU_CORES", os.cpu_count() or 2)),
             "themes": list(engine["THEMES"].keys()),
@@ -734,7 +775,14 @@ def _run_colab_bridge() -> None:
 
     tunnel_url = tunnel_url_box["url"]
     has_nvenc = bool(globals().get("HAS_NVENC", False))
-    encoder_label = "NVIDIA NVENC (h264_nvenc)" if has_nvenc else "CPU (libx264)"
+    gpu_name = _detect_gpu_name(globals())
+    cpu_cores = int(globals().get("CPU_CORES", os.cpu_count() or 2))
+    if has_nvenc and gpu_name:
+        encoder_label = f"{gpu_name} · h264_nvenc · {cpu_cores} CPU"
+    elif has_nvenc:
+        encoder_label = "NVIDIA NVENC (h264_nvenc)"
+    else:
+        encoder_label = f"CPU (libx264) · {cpu_cores} CPU"
     studio_base = STUDIO_URL.strip() or "https://atnan49.github.io/Hana-Video-Cliper/"
     magic_hash = f"#colab={urllib.parse.quote(tunnel_url, safe='')}"
     if token:

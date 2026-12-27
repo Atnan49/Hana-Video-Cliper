@@ -47,7 +47,7 @@ export function openRenderDialog() {
             <h1 class="modal-title" id="render-dialog-title">Render Video</h1>
             <span class="status-dot-label">
               <span class="status-dot${c.connected ? ' is-live' : ''}"></span>
-              ${esc(c.connected ? c.info?.encoder || 'Colab Siap' : 'Belum terhubung')}
+              ${esc(c.connected ? `${c.info?.gpu_short ? `${c.info.gpu_short} · ` : ''}${c.info?.encoder || 'Colab Siap'}` : 'Belum terhubung')}
             </span>
           </div>
           <button type="button" class="btn-icon" data-close-render aria-label="Tutup">${svgClose()}</button>

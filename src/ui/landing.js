@@ -92,7 +92,7 @@ export function mountLanding(root, { onOpenStudio, onOpenColab }) {
             <button type="button" class="btn btn-primary btn-lg" data-action="open-studio">Buka Studio</button>
             <button type="button" class="btn btn-secondary btn-lg" data-action="open-colab">Hubungkan Colab ${svgExternal(10)}</button>
           </div>
-          <div class="lp-spec-strip">1080×1920 30fps &nbsp;·&nbsp; 8 Template Modular &nbsp;·&nbsp; Narasi edge-tts &nbsp;·&nbsp; Gratis di Colab T4</div>
+          <div class="lp-spec-strip">1080×1920 30fps &nbsp;·&nbsp; 8 Template Modular &nbsp;·&nbsp; Narasi edge-tts &nbsp;·&nbsp; Google Colab L4 / T4 GPU</div>
         </div>
 
         <div class="lp-showcase" aria-label="Preview interaktif studio">
@@ -105,7 +105,7 @@ export function mountLanding(root, { onOpenStudio, onOpenColab }) {
             </div>
             <div class="lp-sc-meta">${demoProject.scenes.length} scene &nbsp;·&nbsp; ${estimateTotalDuration(demoProject)}d</div>
             <div class="lp-sc-right">
-              <span class="status-dot-label"><span class="status-dot is-live"></span>Colab T4</span>
+              <span class="status-dot-label"><span class="status-dot is-live"></span>Colab L4</span>
               <button type="button" class="btn btn-primary btn-sm" data-action="open-studio">Render</button>
             </div>
           </div>
@@ -164,7 +164,7 @@ export function mountLanding(root, { onOpenStudio, onOpenColab }) {
             <span class="lp-arch-arrow">→</span>
             <span>Cloudflare Tunnel (HTTPS)</span>
             <span class="lp-arch-arrow">→</span>
-            <span style="display:inline-flex;align-items:center;gap:8px;color:var(--ink)"><span class="status-dot is-live"></span>Colab T4 · h264_nvenc</span>
+            <span style="display:inline-flex;align-items:center;gap:8px;color:var(--ink)"><span class="status-dot is-live"></span>Colab L4 · h264_nvenc</span>
             <span class="lp-arch-arrow">→</span>
             <strong>MP4 · .SRT · PNG</strong>
           </div>

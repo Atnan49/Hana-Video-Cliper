@@ -63,7 +63,7 @@ export function openColabDialog() {
           <span class="status-dot is-live"></span>
           <strong>Terhubung</strong>
           <span style="color:var(--ink-muted)">·</span>
-          <span class="colab-strip-mono">${esc(c.info.gpu_nvenc ? 'NVIDIA GPU' : 'CPU')} · ${esc(c.info.encoder)} · ${esc(c.info.cpu_cores)} CPU</span>
+          <span class="colab-strip-mono">${esc(c.info.gpu_name || (c.info.gpu_nvenc ? 'NVIDIA GPU' : 'CPU'))} · ${esc(c.info.encoder)} · ${esc(c.info.cpu_cores)} CPU</span>
         </div>
       `;
     } else if (c.error) {
@@ -117,7 +117,7 @@ export function openColabDialog() {
 
         <div class="steps-list">
           <div class="step-line"><span class="step-idx">01</span><span>Buka notebook Colab <strong>Clliper Video</strong> milikmu.</span></div>
-          <div class="step-line"><span class="step-idx">02</span><span>Aktifkan runtime T4 GPU lalu jalankan <strong>Run All</strong>.</span></div>
+          <div class="step-line"><span class="step-idx">02</span><span>Aktifkan runtime GPU (L4 / T4) lalu jalankan <strong>Run All</strong>.</span></div>
           <div class="step-line"><span class="step-idx">03</span><span>Salin URL dan Token dari <strong>Cell 9</strong> ke kolom di atas (atau klik Magic Link).</span></div>
         </div>
 

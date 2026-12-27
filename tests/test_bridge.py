@@ -147,7 +147,8 @@ def make_mock_engine(step_delay: float = 0.08):
             "en_wanita": "en-US-AvaNeural",
         },
         "HAS_NVENC": True,
-        "CPU_CORES": 2,
+        "GPU_NAME": "NVIDIA L4",
+        "CPU_CORES": 12,
         "find_font": lambda w="bold": "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
         "validate_project": validate_project,
         "render_storyboard_bytes": render_storyboard_bytes,
@@ -243,8 +244,15 @@ def run_tests() -> None:
             assert code == 200, f"Expected 200 health, got {code}: {body}"
             hjson = json.loads(body.decode("utf-8"))
             assert hjson["ok"] is True and hjson["encoder"] == "h264_nvenc"
+            assert hjson["gpu_name"] == "NVIDIA L4"
+            assert hjson["gpu_short"] == "L4"
+            assert hjson["cpu_cores"] == 12
+            assert bridge_cell._short_gpu_name("NVIDIA L4", True) == "L4"
+            assert bridge_cell._short_gpu_name("Tesla T4", True) == "T4"
+            assert bridge_cell._short_gpu_name("NVIDIA A100-SXM4-40GB", True) == "A100"
+            assert bridge_cell._short_gpu_name("", False) == "CPU"
             assert hdrs.get("access-control-allow-origin") == "*" or hdrs.get("Access-Control-Allow-Origin") == "*"
-            print("[OK] /api/health auth (401/200), CORS & PNA preflight")
+            print("[OK] /api/health auth (401/200), CORS, PNA preflight & L4 GPU detection")
 
             # 3. Validate valid & invalid projects
             code, _, body = _http_req(f"{base}/api/validate", "POST", {"project": sample_project}, auth)
