@@ -141,6 +141,30 @@ def probe_video(path: str) -> Dict[str, Any]:
         return fallback
 
 
+def _detect_ytdlp_js_runtime() -> List[str]:
+    """Return --js-runtimes flags for yt-dlp EJS challenge solving."""
+    if shutil.which("deno"):
+        return []  # yt-dlp enables deno by default
+    node_path = shutil.which("node")
+    if node_path:
+        return ["--js-runtimes", f"node:{node_path}"]
+    return []
+
+
+def _cleanup_partial_downloads(out_dir: str) -> None:
+    for fn in os.listdir(out_dir):
+        if fn.startswith("source.") and (
+            fn.endswith(".part")
+            or fn.endswith(".ytdl")
+            or fn.endswith(".temp")
+            or re.match(r"^source\.f\d+\.", fn)
+        ):
+            try:
+                os.remove(os.path.join(out_dir, fn))
+            except Exception:
+                pass
+
+
 def download_video_url(
     url: str,
     out_dir: str,
@@ -156,39 +180,93 @@ def download_video_url(
         raise RuntimeError("yt-dlp belum terpasang di runtime Colab. Jalankan ulang Cell 1.")
 
     out_tpl = os.path.join(out_dir, "source.%(ext)s")
-    fmt = "bv*[height<=1080][ext=mp4]+ba[ext=m4a]/b[height<=1080][ext=mp4]/bv*[height<=1080]+ba/b"
-    cmd = [
+    js_args = _detect_ytdlp_js_runtime()
+    cookie_args: List[str] = []
+    for ck_path in (os.environ.get("YT_COOKIES_PATH", ""), "/content/cookies.txt"):
+        if ck_path and os.path.isfile(ck_path):
+            cookie_args = ["--cookies", ck_path]
+            break
+
+    base_cmd = [
         "yt-dlp",
         "--no-playlist",
         "--newline",
         "--no-warnings",
+        "--force-ipv4",
+        "--retries", "4",
+        "--fragment-retries", "4",
         "--merge-output-format", "mp4",
         "--write-info-json",
-        "-f", fmt,
-        "-o", out_tpl,
-        clean_url,
+        *js_args,
+        *cookie_args,
     ]
+
+    is_youtube = bool(re.search(r"(youtube\.com|youtu\.be)", clean_url, re.IGNORECASE))
+    if is_youtube:
+        attempts: List[Tuple[str, List[str]]] = [
+            ("default", ["-f", "bv*[height<=1080]+ba/b[height<=1080]/best"]),
+            (
+                "android,tv_simply",
+                [
+                    "--extractor-args", "youtube:player_client=android,tv_simply",
+                    "-f", "bv*[height<=1080]+ba/b[height<=1080]/best",
+                ],
+            ),
+            (
+                "single-stream",
+                [
+                    "--extractor-args", "youtube:player_client=default,-web_embedded",
+                    "-f", "b[height<=1080]/b[height<=720]/best",
+                ],
+            ),
+        ]
+    else:
+        attempts = [("default", ["-f", "bv*[height<=1080]+ba/b[height<=1080]/best"])]
+
     if on_progress:
         on_progress(5.0, "Mengunduh video dari link sumber...")
 
     pct_re = re.compile(r"\[download\]\s+([0-9]+(?:\.[0-9]+)?)%")
-    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
     last_lines: List[str] = []
-    assert proc.stdout is not None
-    for line in proc.stdout:
-        stripped = line.strip()
-        if stripped:
-            last_lines.append(stripped)
-            if len(last_lines) > 12:
-                last_lines.pop(0)
-        m = pct_re.search(stripped)
-        if m and on_progress:
-            p = max(0.0, min(100.0, float(m.group(1))))
-            on_progress(5.0 + p * 0.2, f"Mengunduh video ({p:.0f}%)...")
+    ret = 1
+    total_attempts = len(attempts)
 
-    ret = proc.wait()
+    for attempt_idx, (_label, extra_args) in enumerate(attempts, start=1):
+        if attempt_idx > 1:
+            _cleanup_partial_downloads(out_dir)
+            if on_progress:
+                on_progress(
+                    5.0,
+                    f"Mencoba ulang unduhan YouTube (mode kompatibilitas {attempt_idx}/{total_attempts})...",
+                )
+
+        cmd = [*base_cmd, *extra_args, "-o", out_tpl, clean_url]
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+        last_lines = []
+        assert proc.stdout is not None
+        for line in proc.stdout:
+            stripped = line.strip()
+            if stripped:
+                last_lines.append(stripped)
+                if len(last_lines) > 12:
+                    last_lines.pop(0)
+            m = pct_re.search(stripped)
+            if m and on_progress:
+                p = max(0.0, min(100.0, float(m.group(1))))
+                on_progress(5.0 + p * 0.2, f"Mengunduh video ({p:.0f}%)...")
+
+        ret = proc.wait()
+        if ret == 0:
+            break
+
     if ret != 0:
         detail = " | ".join(last_lines[-3:])
+        if "403" in detail or "Forbidden" in detail:
+            raise RuntimeError(
+                "YouTube memblokir unduhan langsung dari IP Colab (HTTP 403). "
+                "Coba unggah file MP4 lewat tab Unggah File Video (atau simpan cookies.txt di /content/cookies.txt). "
+                f"({detail[:220]})"
+            )
         raise RuntimeError(f"Gagal mengunduh video dari link tersebut. Pastikan link publik dan bisa diakses. ({detail[:220]})")
 
     video_path = ""

@@ -331,6 +331,55 @@ def run_tests() -> None:
             os.remove(tmp_wav2)
     print("[OK] transcribe_video lazy CUDA libcublas.so.12 -> CPU fallback")
 
+    # Regression: _detect_ytdlp_js_runtime & download_video_url multi-client retry on HTTP 403
+    import shutil as _shutil
+    import subprocess as _subprocess
+
+    assert isinstance(clipper_engine._detect_ytdlp_js_runtime(), list)
+    with tempfile.TemporaryDirectory() as dl_dir:
+        orig_which = _shutil.which
+        orig_popen = _subprocess.Popen
+        calls = []
+
+        def _fake_which(name):
+            if name == "yt-dlp":
+                return "/usr/local/bin/yt-dlp"
+            if name == "deno":
+                return None
+            if name == "node":
+                return "/usr/bin/node"
+            return None
+
+        class _FakeProc:
+            def __init__(self, cmd, **kwargs):
+                calls.append(cmd)
+                if len(calls) == 1:
+                    self.stdout = io.StringIO("ERROR: unable to download video data: HTTP Error 403: Forbidden\n")
+                    self._rc = 1
+                else:
+                    with open(os.path.join(dl_dir, "source.mp4"), "wb") as f:
+                        f.write(DUMMY_MP4)
+                    with open(os.path.join(dl_dir, "source.info.json"), "w", encoding="utf-8") as f:
+                        json.dump({"title": "Retry Success Video", "duration": 42}, f)
+                    self.stdout = io.StringIO("[download] 100.0% of 10.00MiB\n")
+                    self._rc = 0
+
+            def wait(self):
+                return self._rc
+
+        _shutil.which = _fake_which
+        _subprocess.Popen = _FakeProc
+        try:
+            res_dl = clipper_engine.download_video_url("https://www.youtube.com/watch?v=eiXbud0wdAs", dl_dir)
+            assert len(calls) == 2, f"Expected 2 attempts, got {len(calls)}"
+            assert "--js-runtimes" in calls[0] and "node:/usr/bin/node" in calls[0]
+            assert any("android,tv_simply" in arg for arg in calls[1]), f"Expected android,tv_simply in retry: {calls[1]}"
+            assert res_dl["title"] == "Retry Success Video" and os.path.exists(res_dl["path"])
+        finally:
+            _shutil.which = orig_which
+            _subprocess.Popen = orig_popen
+    print("[OK] _detect_ytdlp_js_runtime & download_video_url HTTP 403 retry")
+
     # --- Part B: HTTP bridge integration tests ---
     token = "HANA-TEST"
     with tempfile.TemporaryDirectory() as tmpdir:
