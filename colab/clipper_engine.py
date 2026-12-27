@@ -5,12 +5,16 @@ of Hana_Video_Clipper_Colab.ipynb using the PART 2 marker below.
 """
 
 import array
+import ctypes
+import glob
 import json
 import math
 import os
 import re
 import shutil
+import site
 import subprocess
+import sys
 import threading
 import urllib.error
 import urllib.request
@@ -277,6 +281,93 @@ def compute_audio_energy(wav_path: str) -> List[float]:
         return []
 
 
+def _ensure_cuda_libs() -> bool:
+    """Register nvidia-cublas-cu12 / nvidia-cudnn-cu12 libs for ctranslate2 dlopen()."""
+    candidates: List[str] = []
+    seen = set()
+
+    def _add(path: str) -> None:
+        if not path:
+            return
+        norm = os.path.normpath(path)
+        if norm not in seen and os.path.isdir(norm):
+            seen.add(norm)
+            candidates.append(norm)
+
+    for pkg_name in ("nvidia.cublas", "nvidia.cudnn"):
+        try:
+            mod = __import__(pkg_name, fromlist=["__path__"])
+            for p in getattr(mod, "__path__", []) or []:
+                _add(os.path.join(p, "lib"))
+                _add(os.path.join(os.path.dirname(p), "lib"))
+        except Exception:
+            pass
+
+    roots: List[str] = []
+    try:
+        roots.extend(site.getsitepackages() or [])
+    except Exception:
+        pass
+    roots.extend(sys.path or [])
+    for sp in roots:
+        if not sp or not os.path.isdir(sp):
+            continue
+        for lib_dir in glob.glob(os.path.join(sp, "nvidia", "*", "lib")):
+            _add(lib_dir)
+
+    for sys_dir in (
+        "/usr/local/cuda-12/lib64",
+        "/usr/local/cuda-12.2/lib64",
+        "/usr/local/cuda-12.4/lib64",
+        "/usr/local/cuda-12.6/lib64",
+        "/usr/local/cuda/lib64",
+    ):
+        _add(sys_dir)
+
+    if candidates:
+        cur_ld = os.environ.get("LD_LIBRARY_PATH", "")
+        cur_parts = [p for p in cur_ld.split(":") if p]
+        merged = list(cur_parts)
+        for d in candidates:
+            if d not in merged:
+                merged.append(d)
+        os.environ["LD_LIBRARY_PATH"] = ":".join(merged)
+
+        ld_conf_dir = "/etc/ld.so.conf.d"
+        if os.path.isdir(ld_conf_dir) and os.access(ld_conf_dir, os.W_OK):
+            try:
+                conf_path = os.path.join(ld_conf_dir, "hana_cuda.conf")
+                with open(conf_path, "w", encoding="utf-8") as cf:
+                    cf.write("\n".join(candidates) + "\n")
+                subprocess.run(["ldconfig"], capture_output=True, timeout=10)
+            except Exception:
+                pass
+
+    preload_order = (
+        "libcublasLt.so.12",
+        "libcublas.so.12",
+        "libcudnn.so.9",
+        "libcudnn_ops.so.9",
+        "libcudnn_cnn.so.9",
+    )
+    rtld_global = getattr(ctypes, "RTLD_GLOBAL", 0)
+    for lib_name in preload_order:
+        for d in candidates:
+            full = os.path.join(d, lib_name)
+            if os.path.exists(full):
+                try:
+                    ctypes.CDLL(full, mode=rtld_global)
+                    break
+                except Exception:
+                    continue
+
+    try:
+        ctypes.CDLL("libcublas.so.12")
+        return True
+    except Exception:
+        return False
+
+
 def _load_whisper_model(model_size: str = "medium", device: str = "auto"):
     resolved_dev = device
     compute_type = "int8"
@@ -292,7 +383,10 @@ def _load_whisper_model(model_size: str = "medium", device: str = "auto"):
                 has_cuda = chk.returncode == 0 and "GPU" in chk.stdout
             except Exception:
                 has_cuda = False
-        resolved_dev = "cuda" if has_cuda else "cpu"
+        if has_cuda and _ensure_cuda_libs():
+            resolved_dev = "cuda"
+        else:
+            resolved_dev = "cpu"
     if resolved_dev == "cuda":
         compute_type = "float16"
 
@@ -300,7 +394,13 @@ def _load_whisper_model(model_size: str = "medium", device: str = "auto"):
     if key not in _WHISPER_CACHE:
         from faster_whisper import WhisperModel  # type: ignore
 
-        _WHISPER_CACHE[key] = WhisperModel(model_size, device=resolved_dev, compute_type=compute_type)
+        if resolved_dev == "cpu":
+            cpu_threads = min(12, os.cpu_count() or 4)
+            _WHISPER_CACHE[key] = WhisperModel(
+                model_size, device="cpu", compute_type="int8", cpu_threads=cpu_threads
+            )
+        else:
+            _WHISPER_CACHE[key] = WhisperModel(model_size, device="cuda", compute_type=compute_type)
     return _WHISPER_CACHE[key]
 
 
@@ -331,6 +431,11 @@ def _load_wav_as_float32(wav_path: str):
         return wav_path
 
 
+def _is_cuda_lib_error(exc: Exception) -> bool:
+    msg = str(exc or "").lower()
+    return any(tok in msg for tok in ("cublas", "cudnn", "cuda", "cufft", "cusparse", "nvrtc", ".so."))
+
+
 def transcribe_video(
     wav_path: str,
     language: str = "auto",
@@ -347,6 +452,52 @@ def transcribe_video(
     if not isinstance(audio_input, str) and len(audio_input) == 0:
         return {"language": lang_arg or "id", "segments": [], "words": []}
 
+    def _run_transcribe(target_model: Any, vad_flag: bool) -> Dict[str, Any]:
+        seg_iter, info = target_model.transcribe(
+            audio_input,
+            language=lang_arg,
+            vad_filter=vad_flag,
+            word_timestamps=True,
+            beam_size=4,
+        )
+        total_dur = max(1.0, _safe_float(getattr(info, "duration", 1.0), 1.0))
+        segments: List[Dict[str, Any]] = []
+        all_words: List[Dict[str, Any]] = []
+
+        for seg in seg_iter:
+            words_out: List[Dict[str, Any]] = []
+            for w in getattr(seg, "words", None) or []:
+                tok = str(getattr(w, "word", "") or "").strip()
+                if not tok:
+                    continue
+                item = {
+                    "word": tok,
+                    "start": round(max(0.0, _safe_float(w.start, 0.0)), 3),
+                    "end": round(max(0.0, _safe_float(w.end, 0.0)), 3),
+                }
+                if item["end"] < item["start"]:
+                    item["end"] = item["start"] + 0.15
+                words_out.append(item)
+                all_words.append(item)
+
+            seg_text = str(getattr(seg, "text", "") or "").strip()
+            if seg_text:
+                segments.append({
+                    "start": round(max(0.0, _safe_float(seg.start, 0.0)), 3),
+                    "end": round(max(0.0, _safe_float(seg.end, 0.0)), 3),
+                    "text": seg_text,
+                    "words": words_out,
+                })
+            if on_progress:
+                frac = min(1.0, _safe_float(seg.end, 0.0) / total_dur)
+                on_progress(32.0 + frac * 18.0, f"Mentranskrip audio ({frac * 100:.0f}%)...")
+
+        return {
+            "language": str(getattr(info, "language", lang_arg or "id") or "id"),
+            "segments": segments,
+            "words": all_words,
+        }
+
     if on_progress:
         on_progress(28.0, f"Memuat model Whisper ({model_size})...")
     model = _load_whisper_model(model_size=model_size, device=device)
@@ -355,61 +506,20 @@ def transcribe_video(
         on_progress(32.0, "Mentranskrip audio & timestamp per kata...")
 
     try:
-        seg_iter, info = model.transcribe(
-            audio_input,
-            language=lang_arg,
-            vad_filter=True,
-            word_timestamps=True,
-            beam_size=4,
-        )
-    except Exception:
+        return _run_transcribe(model, True)
+    except Exception as exc:
+        if _is_cuda_lib_error(exc) and device != "cpu":
+            cpu_n = min(12, os.cpu_count() or 4)
+            if on_progress:
+                on_progress(32.0, f"Beralih ke mode CPU ({cpu_n} core) untuk transkrip...")
+            cpu_model = _load_whisper_model(model_size=model_size, device="cpu")
+            try:
+                return _run_transcribe(cpu_model, True)
+            except Exception:
+                return _run_transcribe(cpu_model, False)
         if on_progress:
             on_progress(32.0, "Mentranskrip audio (mode kompatibilitas)...")
-        seg_iter, info = model.transcribe(
-            audio_input,
-            language=lang_arg,
-            vad_filter=False,
-            word_timestamps=True,
-            beam_size=4,
-        )
-
-    total_dur = max(1.0, _safe_float(getattr(info, "duration", 1.0), 1.0))
-    segments: List[Dict[str, Any]] = []
-    all_words: List[Dict[str, Any]] = []
-
-    for seg in seg_iter:
-        words_out: List[Dict[str, Any]] = []
-        for w in getattr(seg, "words", None) or []:
-            tok = str(getattr(w, "word", "") or "").strip()
-            if not tok:
-                continue
-            item = {
-                "word": tok,
-                "start": round(max(0.0, _safe_float(w.start, 0.0)), 3),
-                "end": round(max(0.0, _safe_float(w.end, 0.0)), 3),
-            }
-            if item["end"] < item["start"]:
-                item["end"] = item["start"] + 0.15
-            words_out.append(item)
-            all_words.append(item)
-
-        seg_text = str(getattr(seg, "text", "") or "").strip()
-        if seg_text:
-            segments.append({
-                "start": round(max(0.0, _safe_float(seg.start, 0.0)), 3),
-                "end": round(max(0.0, _safe_float(seg.end, 0.0)), 3),
-                "text": seg_text,
-                "words": words_out,
-            })
-        if on_progress:
-            frac = min(1.0, _safe_float(seg.end, 0.0) / total_dur)
-            on_progress(32.0 + frac * 18.0, f"Mentranskrip audio ({frac * 100:.0f}%)...")
-
-    return {
-        "language": str(getattr(info, "language", lang_arg or "id") or "id"),
-        "segments": segments,
-        "words": all_words,
-    }
+        return _run_transcribe(model, False)
 
 
 def _clean_title_from_text(text: str, fallback_idx: int) -> str:
@@ -1229,7 +1339,9 @@ def render_clip_assets(
             kfs = compute_face_track_keyframes(video_path, start, end, src_w, src_h, crop_w)
             x_expr = build_crop_x_expr(kfs, max(0, src_w - crop_w))
             y_off = max(0, (src_h - crop_h) // 2)
-            filters.append(f"[0:v]setpts=PTS-STARTPTS,crop={crop_w}:{crop_h}:'{x_expr}':{y_off},scale={out_w}:{out_h}:flags=lanczos[v0]")
+            filters.append(
+                f"[0:v]setpts=PTS-STARTPTS,crop=w={crop_w}:h={crop_h}:x='{x_expr}':y={y_off},scale={out_w}:{out_h}:flags=lanczos[v0]"
+            )
         else:
             filters.append(f"[0:v]setpts=PTS-STARTPTS,scale={out_w}:{out_h}:force_original_aspect_ratio=increase,crop={out_w}:{out_h}[v0]")
 

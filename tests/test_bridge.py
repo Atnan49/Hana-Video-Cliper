@@ -281,6 +281,56 @@ def run_tests() -> None:
             os.remove(tmp_wav)
     print("[OK] _load_wav_as_float32 & missing-audio transcribe guard")
 
+    # Regression: lazy-generator libcublas.so.12 failure falls back cleanly to CPU int8
+    with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tf:
+        tmp_wav2 = tf.name
+    try:
+        with _wave.open(tmp_wav2, "wb") as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(16000)
+            wf.writeframes(struct.pack("<16h", *([1000, -1000] * 8)))
+
+        class _FakeSeg:
+            start = 0.0
+            end = 1.5
+            text = "Halo fallback CPU"
+            words = []
+
+        class _FakeInfo:
+            duration = 1.5
+            language = "id"
+
+        class _FakeCudaModel:
+            def transcribe(self, *args, **kwargs):
+                def _boom():
+                    raise RuntimeError("Library libcublas.so.12 is not found or cannot be loaded")
+                    yield  # pragma: no cover
+                return _boom(), _FakeInfo()
+
+        class _FakeCpuModel:
+            def transcribe(self, *args, **kwargs):
+                return iter([_FakeSeg()]), _FakeInfo()
+
+        orig_loader = clipper_engine._load_whisper_model
+        seen_devices = []
+
+        def _fake_loader(model_size="medium", device="auto"):
+            seen_devices.append(device)
+            return _FakeCpuModel() if device == "cpu" else _FakeCudaModel()
+
+        clipper_engine._load_whisper_model = _fake_loader
+        try:
+            res_fb = clipper_engine.transcribe_video(tmp_wav2, language="id")
+            assert seen_devices == ["auto", "cpu"], f"Expected fallback to cpu, saw {seen_devices}"
+            assert res_fb["segments"] and res_fb["segments"][0]["text"] == "Halo fallback CPU"
+        finally:
+            clipper_engine._load_whisper_model = orig_loader
+    finally:
+        if os.path.exists(tmp_wav2):
+            os.remove(tmp_wav2)
+    print("[OK] transcribe_video lazy CUDA libcublas.so.12 -> CPU fallback")
+
     # --- Part B: HTTP bridge integration tests ---
     token = "HANA-TEST"
     with tempfile.TemporaryDirectory() as tmpdir:
