@@ -304,6 +304,33 @@ def _load_whisper_model(model_size: str = "medium", device: str = "auto"):
     return _WHISPER_CACHE[key]
 
 
+def _load_wav_as_float32(wav_path: str):
+    """Load 16 kHz PCM16 WAV into a mono float32 numpy array to bypass PyAV av.open()."""
+    try:
+        import numpy as np  # type: ignore
+    except Exception:
+        return wav_path
+
+    try:
+        with wave.open(wav_path, "rb") as wf:
+            n_channels = wf.getnchannels()
+            sampwidth = wf.getsampwidth()
+            framerate = wf.getframerate()
+            if sampwidth != 2 or framerate != 16000:
+                return wav_path
+            raw = wf.readframes(wf.getnframes())
+        if not raw:
+            return np.zeros((0,), dtype=np.float32)
+        trimmed = raw[: len(raw) - (len(raw) % 2)]
+        samples = np.frombuffer(trimmed, dtype="<i2").astype(np.float32) / 32768.0
+        if n_channels > 1:
+            usable = len(samples) - (len(samples) % n_channels)
+            samples = samples[:usable].reshape(-1, n_channels).mean(axis=1)
+        return np.ascontiguousarray(samples, dtype=np.float32)
+    except Exception:
+        return wav_path
+
+
 def transcribe_video(
     wav_path: str,
     language: str = "auto",
@@ -312,21 +339,39 @@ def transcribe_video(
     on_progress: Optional[Callable[[float, str], None]] = None,
 ) -> Dict[str, Any]:
     """Transcribe audio with word timestamps using faster-whisper on Colab L4 GPU."""
+    lang_arg = None if str(language or "auto").lower() in ("", "auto") else str(language).lower()
+    if not wav_path or not os.path.exists(wav_path):
+        return {"language": lang_arg or "id", "segments": [], "words": []}
+
+    audio_input = _load_wav_as_float32(wav_path)
+    if not isinstance(audio_input, str) and len(audio_input) == 0:
+        return {"language": lang_arg or "id", "segments": [], "words": []}
+
     if on_progress:
         on_progress(28.0, f"Memuat model Whisper ({model_size})...")
     model = _load_whisper_model(model_size=model_size, device=device)
 
-    lang_arg = None if str(language or "auto").lower() in ("", "auto") else str(language).lower()
     if on_progress:
         on_progress(32.0, "Mentranskrip audio & timestamp per kata...")
 
-    seg_iter, info = model.transcribe(
-        wav_path,
-        language=lang_arg,
-        vad_filter=True,
-        word_timestamps=True,
-        beam_size=4,
-    )
+    try:
+        seg_iter, info = model.transcribe(
+            audio_input,
+            language=lang_arg,
+            vad_filter=True,
+            word_timestamps=True,
+            beam_size=4,
+        )
+    except Exception:
+        if on_progress:
+            on_progress(32.0, "Mentranskrip audio (mode kompatibilitas)...")
+        seg_iter, info = model.transcribe(
+            audio_input,
+            language=lang_arg,
+            vad_filter=False,
+            word_timestamps=True,
+            beam_size=4,
+        )
 
     total_dur = max(1.0, _safe_float(getattr(info, "duration", 1.0), 1.0))
     segments: List[Dict[str, Any]] = []
@@ -1169,7 +1214,7 @@ def render_clip_assets(
     filters: List[str] = []
     if framing == "blur_fit":
         filters.append(
-            f"[0:v]split=2[bg][fg];"
+            f"[0:v]setpts=PTS-STARTPTS,split=2[bg][fg];"
             f"[bg]scale={out_w}:{out_h}:force_original_aspect_ratio=increase,"
             f"crop={out_w}:{out_h},gblur=sigma=28,eq=brightness=-0.16:saturation=0.9[bgb];"
             f"[fg]scale={out_w}:{out_h}:force_original_aspect_ratio=decrease[fgs];"
@@ -1184,9 +1229,9 @@ def render_clip_assets(
             kfs = compute_face_track_keyframes(video_path, start, end, src_w, src_h, crop_w)
             x_expr = build_crop_x_expr(kfs, max(0, src_w - crop_w))
             y_off = max(0, (src_h - crop_h) // 2)
-            filters.append(f"[0:v]crop={crop_w}:{crop_h}:'{x_expr}':{y_off},scale={out_w}:{out_h}:flags=lanczos[v0]")
+            filters.append(f"[0:v]setpts=PTS-STARTPTS,crop={crop_w}:{crop_h}:'{x_expr}':{y_off},scale={out_w}:{out_h}:flags=lanczos[v0]")
         else:
-            filters.append(f"[0:v]scale={out_w}:{out_h}:force_original_aspect_ratio=increase,crop={out_w}:{out_h}[v0]")
+            filters.append(f"[0:v]setpts=PTS-STARTPTS,scale={out_w}:{out_h}:force_original_aspect_ratio=increase,crop={out_w}:{out_h}[v0]")
 
     cur_label = "v0"
     if has_hook:
@@ -1203,19 +1248,25 @@ def render_clip_assets(
         if has_nvenc
         else ["-c:v", "libx264", "-preset", "veryfast" if is_draft else "fast", "-crf", "22" if is_draft else "20"]
     )
-    cmd = [
-        "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
-        *inputs,
-        "-filter_complex", ";".join(filters),
-        "-map", f"[{cur_label}]",
-        "-map", "0:a?",
-        *v_args,
-        "-pix_fmt", "yuv420p",
-        "-c:a", "aac", "-b:a", "192k",
-        "-movflags", "+faststart",
-        out_mp4,
-    ]
-    res = subprocess.run(cmd, capture_output=True, text=True)
+    def _build_cmd(enc_args: List[str]) -> List[str]:
+        return [
+            "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+            *inputs,
+            "-filter_complex", ";".join(filters),
+            "-map", f"[{cur_label}]",
+            "-map", "0:a?",
+            *enc_args,
+            "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-b:a", "192k",
+            "-movflags", "+faststart",
+            out_mp4,
+        ]
+
+    res = subprocess.run(_build_cmd(v_args), capture_output=True, text=True)
+    if res.returncode != 0 and has_nvenc:
+        encoder_name = "libx264"
+        fallback_args = ["-c:v", "libx264", "-preset", "fast", "-crf", "20"]
+        res = subprocess.run(_build_cmd(fallback_args), capture_output=True, text=True)
     if res.returncode != 0:
         raise RuntimeError(f"FFmpeg gagal merender klip ({encoder_name}): {res.stderr[:300]}")
 

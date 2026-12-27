@@ -276,6 +276,8 @@ dialog.modal[open]:where(:not([data-closing]))::backdrop {
 .progress-head strong {
   font-weight: 600;
   color: var(--ink);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .progress-head span {

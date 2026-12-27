@@ -257,6 +257,30 @@ def run_tests() -> None:
     assert bridge_cell._short_gpu_name("", False) == "CPU"
     print("[OK] build_crop_x_expr & _short_gpu_name")
 
+    # Regression: _load_wav_as_float32 & missing-WAV transcribe guard (PyAV metadata_errors bypass)
+    import struct
+    import wave as _wave
+
+    with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tf:
+        tmp_wav = tf.name
+    try:
+        with _wave.open(tmp_wav, "wb") as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(16000)
+            wf.writeframes(struct.pack("<16h", *([1000, -1000] * 8)))
+        loaded = clipper_engine._load_wav_as_float32(tmp_wav)
+        if isinstance(loaded, str):
+            assert loaded == tmp_wav
+        else:
+            assert len(loaded) == 16 and str(loaded.dtype) == "float32"
+        empty_tr = clipper_engine.transcribe_video(tmp_wav + ".missing.wav", language="id")
+        assert empty_tr == {"language": "id", "segments": [], "words": []}
+    finally:
+        if os.path.exists(tmp_wav):
+            os.remove(tmp_wav)
+    print("[OK] _load_wav_as_float32 & missing-audio transcribe guard")
+
     # --- Part B: HTTP bridge integration tests ---
     token = "HANA-TEST"
     with tempfile.TemporaryDirectory() as tmpdir:

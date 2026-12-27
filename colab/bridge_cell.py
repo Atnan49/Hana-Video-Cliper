@@ -441,23 +441,30 @@ def create_hana_api_app(
                     wav_path = os.path.join(job_dir, "audio_16k.wav")
                     _set("transcribe", 26.0, "Mengekstrak audio & kurva energi...")
                     energy_curve: List[float] = []
+                    has_wav = False
                     if source_meta.get("duration", 0) >= 0:
                         try:
                             engine["extract_audio_wav"](video_path, wav_path)
-                            energy_curve = engine["compute_audio_energy"](wav_path)
+                            has_wav = os.path.exists(wav_path)
+                            energy_curve = engine["compute_audio_energy"](wav_path) if has_wav else []
                         except Exception:
+                            has_wav = False
                             energy_curve = []
 
                     if cancel_event.is_set():
                         raise RuntimeError("CANCELLED")
 
-                    tr = engine["transcribe_video"](
-                        wav_path,
-                        language=language,
-                        model_size=whisper_model,
-                        device="auto",
-                        on_progress=lambda p, m: _set("transcribe", p, m),
-                    )
+                    if has_wav:
+                        tr = engine["transcribe_video"](
+                            wav_path,
+                            language=language,
+                            model_size=whisper_model,
+                            device="auto",
+                            on_progress=lambda p, m: _set("transcribe", p, m),
+                        )
+                    else:
+                        _set("transcribe", 48.0, "Video tanpa trek audio terdeteksi, lanjut ke analisis...")
+                        tr = {"language": language if language != "auto" else "id", "segments": [], "words": []}
                     segments = tr.get("segments") or []
                     words = tr.get("words") or []
                     detected_lang = tr.get("language") or language
