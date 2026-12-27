@@ -995,26 +995,65 @@ def create_hana_api_app(
                             clip["status"] = "rendering"
                         clip_video_path, sec_offset = _resolve_video_for_range(job_id, float(clip["start"]), float(clip["end"]))
                         clip_dir = os.path.join(job_dir, "clips", clip["clip_id"])
-                        res = _call_render_clip(
-                            engine,
-                            video_path=clip_video_path,
-                            clip_cfg={
-                                "start": clip["start"],
-                                "end": clip["end"],
-                                "title": clip["title"],
-                                "framing": clip["framing"],
-                                "subtitle_style": clip["subtitle_style"],
-                                "subtitle_pos": clip["subtitle_pos"],
-                                "show_subtitles": clip["show_subtitles"],
-                                "show_hook_title": clip["show_hook_title"],
-                                "quality": clip["quality"],
-                            },
-                            words=words,
-                            out_dir=clip_dir,
-                            has_nvenc=has_nvenc,
-                            cancel_event=cancel_event,
-                            video_start_offset=sec_offset,
-                        )
+                        clip_cfg_payload = {
+                            "start": clip["start"],
+                            "end": clip["end"],
+                            "title": clip["title"],
+                            "framing": clip["framing"],
+                            "subtitle_style": clip["subtitle_style"],
+                            "subtitle_pos": clip["subtitle_pos"],
+                            "show_subtitles": clip["show_subtitles"],
+                            "show_hook_title": clip["show_hook_title"],
+                            "quality": clip["quality"],
+                        }
+                        try:
+                            res = _call_render_clip(
+                                engine,
+                                video_path=clip_video_path,
+                                clip_cfg=clip_cfg_payload,
+                                words=words,
+                                out_dir=clip_dir,
+                                has_nvenc=has_nvenc,
+                                cancel_event=cancel_event,
+                                video_start_offset=sec_offset,
+                            )
+                        except Exception as render_exc:
+                            err_s = str(render_exc).lower()
+                            can_fallback_full = (
+                                source_type == "url"
+                                and sec_offset > 0.0
+                                and ("stream" in err_s or "audio-only" in err_s or "matches no streams" in err_s)
+                            )
+                            if not can_fallback_full:
+                                raise
+                            if clip_video_path and os.path.isfile(clip_video_path):
+                                try:
+                                    os.remove(clip_video_path)
+                                except Exception:
+                                    pass
+                            _set("render", base_pct, "Potongan cepat tidak valid, beralih ke unduhan video penuh...")
+                            src_info = _call_download_video(
+                                engine,
+                                video_url,
+                                os.path.join(job_dir, "source"),
+                                cookies_path=cookies_path,
+                                cache_dir=cache_dir,
+                                on_progress=lambda p, m: _set("render", base_pct, m),
+                            )
+                            video_path = src_info["path"]
+                            with state_lock:
+                                jobs[job_id]["source_path"] = video_path
+                                jobs[job_id]["sections"] = []
+                            res = _call_render_clip(
+                                engine,
+                                video_path=video_path,
+                                clip_cfg=clip_cfg_payload,
+                                words=words,
+                                out_dir=clip_dir,
+                                has_nvenc=has_nvenc,
+                                cancel_event=cancel_event,
+                                video_start_offset=0.0,
+                            )
                         srt_preview = _read_srt_preview(res.get("srt_path", ""))
                         with state_lock:
                             clip["status"] = "done"

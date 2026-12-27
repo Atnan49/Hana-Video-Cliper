@@ -246,6 +246,25 @@ def prune_cache_dir(
     return {"removed_files": removed, "freed_bytes": freed}
 
 
+def has_video_stream(path: str) -> bool:
+    """Return True if media file contains at least one decodable video stream."""
+    if not path or not os.path.isfile(path) or os.path.getsize(path) == 0:
+        return False
+    if not shutil.which("ffprobe"):
+        return True
+    try:
+        res = subprocess.run(
+            [
+                "ffprobe", "-v", "error", "-select_streams", "v:0",
+                "-show_entries", "stream=codec_type", "-of", "csv=p=0", path,
+            ],
+            capture_output=True, text=True, timeout=15,
+        )
+        return bool(res.returncode == 0 and "video" in (res.stdout or "").lower())
+    except Exception:
+        return False
+
+
 def probe_video(path: str) -> Dict[str, Any]:
     """Read video stream metadata via ffprobe, honoring mobile rotation tags."""
     fallback = {
@@ -254,6 +273,7 @@ def probe_video(path: str) -> Dict[str, Any]:
         "height": 1080,
         "fps": 30.0,
         "has_audio": True,
+        "has_video": True,
     }
     if not path or not os.path.exists(path) or not shutil.which("ffprobe"):
         return fallback
@@ -269,7 +289,7 @@ def probe_video(path: str) -> Dict[str, Any]:
     try:
         res = subprocess.run(cmd, capture_output=True, text=True, timeout=20)
         if res.returncode != 0 or not res.stdout:
-            return fallback
+            return {**fallback, "has_video": False}
         data = json.loads(res.stdout)
         streams = data.get("streams") or []
         v_stream = next((s for s in streams if s.get("codec_type") == "video"), None)
@@ -300,9 +320,10 @@ def probe_video(path: str) -> Dict[str, Any]:
             "height": max(1, height),
             "fps": fps if fps > 0 else 30.0,
             "has_audio": has_audio,
+            "has_video": v_stream is not None,
         }
     except Exception:
-        return fallback
+        return {**fallback, "has_video": False}
 
 
 def _detect_ytdlp_js_runtime() -> List[str]:
@@ -848,13 +869,18 @@ def download_clip_sections(
 
     for idx, (s, e) in enumerate(merged, start=1):
         sec_path = os.path.join(cache_dir, f"sec_{vid}_{int(s)}_{int(e)}.mp4")
+        if os.path.isfile(sec_path) and (os.path.getsize(sec_path) <= 10000 or not has_video_stream(sec_path)):
+            try:
+                os.remove(sec_path)
+            except Exception:
+                pass
         if not (os.path.isfile(sec_path) and os.path.getsize(sec_path) > 10000):
             if on_progress:
                 on_progress(56.0 + (idx - 1) * (10.0 / len(merged)), f"Mengunduh potongan video {idx}/{len(merged)} ({int(s)}d–{int(e)}d)...")
             attempts = [
-                [*ck, "-f", "bv*[height<=1080][height>=720]+ba/bv*[height<=1080]+ba/b[height<=1080]/best"],
-                [*ck, "--extractor-args", "youtube:player_client=android,tv_simply", "-f", "bv*[height<=1080][height>=720]+ba/bv*[height<=1080]+ba/b[height<=1080]/best"],
-                ["-f", "b[height<=1080]/b[height<=720]/best"],
+                [*ck, "-f", "bv*[height<=1080][height>=720]+ba/bv*[height<=1080]+ba/b[height<=1080][vcodec!=none]/best[vcodec!=none]"],
+                [*ck, "--extractor-args", "youtube:player_client=android,tv_simply", "-f", "bv*[height<=1080][height>=720]+ba/bv*[height<=1080]+ba/b[height<=1080][vcodec!=none]/best[vcodec!=none]"],
+                ["-f", "b[height<=1080][vcodec!=none]/b[height<=720][vcodec!=none]/best[vcodec!=none]"],
             ]
             ok = False
             last_err = ""
@@ -870,9 +896,16 @@ def download_clip_sections(
                 ]
                 res = subprocess.run(cmd, capture_output=True, text=True, timeout=240)
                 if res.returncode == 0 and os.path.isfile(sec_path) and os.path.getsize(sec_path) > 10000:
-                    ok = True
-                    break
-                last_err = (res.stderr or res.stdout or "").strip()
+                    if has_video_stream(sec_path):
+                        ok = True
+                        break
+                    try:
+                        os.remove(sec_path)
+                    except Exception:
+                        pass
+                    last_err = "Potongan hasil unduhan tidak memiliki stream video (audio-only)."
+                else:
+                    last_err = (res.stderr or res.stdout or "").strip()
             if not ok:
                 raise RuntimeError(f"Gagal mengunduh potongan {int(s)}d-{int(e)}d: {last_err[:180]}")
 
@@ -904,21 +937,26 @@ def download_video_url(
     os.makedirs(target_dir, exist_ok=True)
     vid = extract_youtube_id(clean_url)
 
-    # Reuse cached full MP4 if already downloaded
+    # Reuse cached full MP4 if already downloaded and contains a valid video stream
     if vid:
         cached_mp4 = os.path.join(target_dir, f"source_{vid}.mp4")
-        if os.path.isfile(cached_mp4) and os.path.getsize(cached_mp4) > 20000:
-            os.utime(cached_mp4, None)
-            title = "Video Sumber"
-            meta_p = os.path.join(target_dir, f"source_{vid}.meta.json")
-            if os.path.isfile(meta_p):
-                try:
-                    with open(meta_p, "r", encoding="utf-8") as mf:
-                        title = str(json.load(mf).get("title") or title)
-                except Exception:
-                    pass
-            probed = probe_video(cached_mp4)
-            return {"path": cached_mp4, "title": title, **probed}
+        if os.path.isfile(cached_mp4):
+            if os.path.getsize(cached_mp4) > 20000 and has_video_stream(cached_mp4):
+                os.utime(cached_mp4, None)
+                title = "Video Sumber"
+                meta_p = os.path.join(target_dir, f"source_{vid}.meta.json")
+                if os.path.isfile(meta_p):
+                    try:
+                        with open(meta_p, "r", encoding="utf-8") as mf:
+                            title = str(json.load(mf).get("title") or title)
+                    except Exception:
+                        pass
+                probed = probe_video(cached_mp4)
+                return {"path": cached_mp4, "title": title, **probed}
+            try:
+                os.remove(cached_mp4)
+            except Exception:
+                pass
 
     if not shutil.which("yt-dlp"):
         raise RuntimeError("yt-dlp belum terpasang di runtime Colab. Jalankan ulang Cell 1.")
@@ -938,12 +976,12 @@ def download_video_url(
     is_youtube = bool(re.search(r"(youtube\.com|youtu\.be)", clean_url, re.IGNORECASE))
     if is_youtube:
         attempts: List[Tuple[str, List[str]]] = [
-            ("default", [*cookie_args, "-f", "bv*[height<=1080][height>=720]+ba/bv*[height<=1080]+ba/b[height<=1080]/best"]),
-            ("android,tv_simply", [*cookie_args, "--extractor-args", "youtube:player_client=android,tv_simply", "-f", "bv*[height<=1080][height>=720]+ba/bv*[height<=1080]+ba/b[height<=1080]/best"]),
-            ("single-stream", ["--extractor-args", "youtube:player_client=default,-web_embedded", "-f", "b[height<=1080]/b[height<=720]/best"]),
+            ("default", [*cookie_args, "-f", "bv*[height<=1080][height>=720]+ba/bv*[height<=1080]+ba/b[height<=1080][vcodec!=none]/best[vcodec!=none]"]),
+            ("android,tv_simply", [*cookie_args, "--extractor-args", "youtube:player_client=android,tv_simply", "-f", "bv*[height<=1080][height>=720]+ba/bv*[height<=1080]+ba/b[height<=1080][vcodec!=none]/best[vcodec!=none]"]),
+            ("single-stream", ["--extractor-args", "youtube:player_client=default,-web_embedded", "-f", "b[height<=1080][vcodec!=none]/b[height<=720][vcodec!=none]/best[vcodec!=none]"]),
         ]
     else:
-        attempts = [("default", [*cookie_args, "-f", "bv*[height<=1080][height>=720]+ba/bv*[height<=1080]+ba/b[height<=1080]/best"])]
+        attempts = [("default", [*cookie_args, "-f", "bv*[height<=1080][height>=720]+ba/bv*[height<=1080]+ba/b[height<=1080][vcodec!=none]/best[vcodec!=none]"])]
 
     if on_progress:
         on_progress(5.0, "Mengunduh video dari link sumber...")
@@ -1006,6 +1044,12 @@ def download_video_url(
 
     if not video_path or not os.path.exists(video_path):
         raise RuntimeError("File video hasil unduhan tidak ditemukan.")
+    if not has_video_stream(video_path):
+        try:
+            os.remove(video_path)
+        except Exception:
+            pass
+        raise RuntimeError("File hasil unduhan tidak memiliki stream video (mungkin terunduh audio-only).")
 
     probed = probe_video(video_path)
     return {
@@ -2456,6 +2500,8 @@ def render_clip_assets(
 
     # Resolve speaker framing first so subtitles & hook overlay match the actual layout
     probed = probe_video(video_path)
+    if not probed.get("has_video", True):
+        raise RuntimeError("File sumber video tidak memiliki stream video (mungkin audio-only atau rusak).")
     src_w, src_h = probed["width"], probed["height"]
     target_ratio = out_w / float(out_h)
     crop_h = _even(src_h)
@@ -2558,11 +2604,18 @@ def render_clip_assets(
         ]
 
     res = subprocess.run(_build_cmd(v_args), capture_output=True, text=True)
-    if res.returncode != 0 and has_nvenc:
+    err_txt = (res.stderr or "").strip()
+    is_stream_or_filter_err = any(
+        tok in err_txt for tok in ("matches no streams", "Stream specifier", "Invalid argument", "No such filter")
+    )
+    if res.returncode != 0 and has_nvenc and not is_stream_or_filter_err:
         encoder_name = "libx264"
         res = subprocess.run(_build_cmd(["-c:v", "libx264", "-preset", "fast", "-crf", "20", "-maxrate", "8M", "-bufsize", "16M"]), capture_output=True, text=True)
+        err_txt = (res.stderr or "").strip()
     if res.returncode != 0:
-        raise RuntimeError(f"FFmpeg gagal merender klip ({encoder_name}): {res.stderr[:300]}")
+        err_lines = [ln.strip() for ln in err_txt.splitlines() if ln.strip()]
+        summary = " | ".join(err_lines[-2:]) if err_lines else err_txt
+        raise RuntimeError(f"FFmpeg gagal merender klip ({encoder_name}): {summary[-360:]}")
 
     thumb_t = min(1.5, max(0.1, dur * 0.3))
     subprocess.run(
