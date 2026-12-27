@@ -15,9 +15,9 @@ export const TRANSCRIBE_MODES = [
 ];
 
 export const SUBTITLE_STYLES = [
-  { key: 'karaoke_box', label: 'Karaoke Box', sample: 'ini rahasia paling penting' },
-  { key: 'pop_bold', label: 'Pop Bold', sample: 'JANGAN LEWATKAN INI' },
-  { key: 'minimal_clean', label: 'Minimal', sample: 'mulai dari langkah kecil' },
+  { key: 'karaoke_box', label: 'Opus Pro (Kuning Emas)', sample: 'ini rahasia paling penting' },
+  { key: 'pop_bold', label: 'Viral Bold (Hormozi)', sample: 'JANGAN LEWATKAN INI' },
+  { key: 'minimal_clean', label: 'Minimal Elegan', sample: 'mulai dari langkah kecil' },
 ];
 
 export const SUBTITLE_POSITIONS = [

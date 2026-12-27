@@ -227,7 +227,7 @@ def create_hana_api_app(
     for d in (uploads_dir, jobs_dir, cache_dir, cookies_dir):
         os.makedirs(d, exist_ok=True)
 
-    app = FastAPI(title="Hana AI Video Clipper API", version="2.1.0")
+    app = FastAPI(title="Hana AI Video Clipper API", version="2.2.0")
     cors_kwargs: Dict[str, Any] = {
         "allow_origins": ["*"],
         "allow_credentials": False,
@@ -398,7 +398,7 @@ def create_hana_api_app(
         return {
             "ok": True,
             "app": "Hana AI Video Clipper Engine",
-            "version": "2.1.0",
+            "version": "2.2.0",
             "mode": "video_clipper",
             "gpu_nvenc": has_nvenc,
             "gpu_name": gpu_name or ("NVIDIA GPU" if has_nvenc else "CPU"),
@@ -555,7 +555,7 @@ def create_hana_api_app(
         if subtitle_pos not in VALID_SUB_POS:
             subtitle_pos = "bottom_safe"
         show_subtitles = bool(payload.get("show_subtitles", True))
-        show_hook_title = bool(payload.get("show_hook_title", True))
+        show_hook_title = bool(payload.get("show_hook_title", False))
         language = str(payload.get("language") or "auto").lower()
         quality = str(payload.get("quality") or "hd").lower()
         if quality not in VALID_QUALITIES:
@@ -1155,7 +1155,7 @@ def create_hana_api_app(
                 "subtitle_style": sub_style,
                 "subtitle_pos": str(payload.get("subtitle_pos") or "bottom_safe").lower(),
                 "show_subtitles": bool(payload.get("show_subtitles", True)),
-                "show_hook_title": bool(payload.get("show_hook_title", True)),
+                "show_hook_title": bool(payload.get("show_hook_title", False)),
                 "quality": str(payload.get("quality") or "hd").lower(),
                 "hashtags": ["#shorts", "#fyp", "#klip"],
                 "analyzer": "manual",
@@ -1321,7 +1321,7 @@ def _run_colab_bridge() -> None:
     display(HTML(f"""
     <div style="max-width:560px;background:#111113;border:1px solid #2c2c31;border-radius:12px;padding:22px 24px;font-family:system-ui,-apple-system,sans-serif;color:#f4f4f5;">
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;">
-        <div style="font-size:15px;font-weight:600;letter-spacing:-0.02em;">Hana AI Video Clipper — API Bridge v2.1</div>
+        <div style="font-size:15px;font-weight:600;letter-spacing:-0.02em;">Hana AI Video Clipper — API Bridge v2.2</div>
         <div style="display:flex;align-items:center;gap:6px;font-size:12px;color:#a1a1aa;">
           <span style="width:7px;height:7px;border-radius:999px;background:#22c55e;display:inline-block;"></span>
           <span>Live</span>

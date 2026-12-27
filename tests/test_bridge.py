@@ -363,9 +363,90 @@ def run_tests() -> None:
     assert st_r < en_r <= 40.0
     print("[OK] refine_clip_boundaries (skips weak opener, extends hanging tail)")
 
-    dual_flt = clipper_engine.build_dual_split_filter(1920, 1080, 1080, 1920, 480, 1440)
-    assert "vstack=inputs=2" in dual_flt and "crop=" in dual_flt
-    print("[OK] build_dual_split_filter (9:16 stacked speakers)")
+    # v2.2: _parse_json3_captions with tOffsetMs + rolling overlap produces ZERO duplicated prefix words
+    json3_offsets = json.dumps({
+        "events": [
+            {
+                "tStartMs": 1000,
+                "dDurationMs": 3000,
+                "segs": [
+                    {"utf8": "rahasia ", "tOffsetMs": 0},
+                    {"utf8": "bikin ", "tOffsetMs": 400},
+                    {"utf8": "konten ", "tOffsetMs": 800},
+                    {"utf8": "viral ", "tOffsetMs": 1200},
+                ],
+            },
+            {
+                "tStartMs": 3200,
+                "dDurationMs": 2800,
+                "segs": [
+                    {"utf8": "bikin ", "tOffsetMs": 0},
+                    {"utf8": "konten ", "tOffsetMs": 300},
+                    {"utf8": "viral ", "tOffsetMs": 600},
+                    {"utf8": "yang ", "tOffsetMs": 900},
+                    {"utf8": "ditonton", "tOffsetMs": 1200},
+                ],
+            },
+        ]
+    })
+    segs_o, words_o, _ = clipper_engine._parse_json3_captions(json3_offsets)
+    toks_o = [w["word"] for w in words_o]
+    assert len(segs_o) == 2 and toks_o == ["rahasia", "bikin", "konten", "viral", "yang", "ditonton"], f"Duplicate rolling words: {toks_o}"
+    assert all(words_o[i]["end"] <= words_o[i + 1]["start"] + 1e-6 for i in range(len(words_o) - 1)), f"Overlapping word times: {words_o}"
+    print("[OK] _parse_json3_captions (tOffsetMs rolling overlap zero-duplicate)")
+
+    # v2.2: compute_dual_split_stats rejects shot-reverse-shot and detects true simultaneous 2-speaker shots
+    srs_frames = [
+        [(520.0, 420.0, 22000.0)],
+        [(1420.0, 430.0, 21000.0)],
+        [(500.0, 415.0, 23000.0)],
+        [(1400.0, 425.0, 22500.0)],
+    ]
+    srs_stats = clipper_engine.compute_dual_split_stats(srs_frames, 1920, 1080)
+    assert srs_stats["dual_detected"] is False, f"Shot-reverse-shot must not trigger dual split: {srs_stats}"
+
+    sim_frames = [
+        [(480.0, 320.0, 24000.0), (1440.0, 520.0, 23000.0)],
+        [(490.0, 330.0, 25000.0), (1430.0, 510.0, 22000.0)],
+        [(485.0, 325.0, 24500.0), (1450.0, 515.0, 23500.0)],
+        [(480.0, 320.0, 24000.0)],
+    ]
+    sim_stats = clipper_engine.compute_dual_split_stats(sim_frames, 1920, 1080)
+    assert sim_stats["dual_detected"] is True and 480 <= sim_stats["left_cx"] <= 490 and 320 <= sim_stats["left_cy"] <= 330
+    assert 1430 <= sim_stats["right_cx"] <= 1450 and 510 <= sim_stats["right_cy"] <= 520
+    print("[OK] compute_dual_split_stats (rejects SRS, detects simultaneous 2-speaker)")
+
+    # v2.2: build_dual_split_filter uses unsharp & eye-line Y offsets
+    dual_flt = clipper_engine.build_dual_split_filter(1920, 1080, 1080, 1920, 480, 1440, left_cy=300, right_cy=560)
+    assert "vstack=inputs=2" in dual_flt and "crop=" in dual_flt and "unsharp=" in dual_flt
+    import re as _re
+    y_vals = [int(m) for m in _re.findall(r":y=(\d+),scale=", dual_flt)]
+    assert len(y_vals) == 2 and y_vals[0] != y_vals[1], f"Expected distinct eye-line Y offsets, got {y_vals} in {dual_flt}"
+    print("[OK] build_dual_split_filter (eye-line Y framing + unsharp + 4px seam)")
+
+    # v2.2: build_shot_locked_keyframes locks stationary shot and snaps across cuts with zero pre-cut drift
+    shots = [
+        [(0.0, 100.0), (2.0, 108.0), (5.0, 96.0), (8.0, 104.0)],
+        [(10.0, 900.0), (12.0, 895.0), (15.0, 906.0)],
+    ]
+    locked_kfs = clipper_engine.build_shot_locked_keyframes(shots, crop_w=608, max_x=1312)
+    assert locked_kfs[0][1] == locked_kfs[1][1] and 96 <= locked_kfs[0][1] <= 108, f"Expected locked first shot: {locked_kfs}"
+    assert any(abs(t - 9.99) < 0.02 and 96 <= x <= 108 for t, x in locked_kfs), f"Missing cut-snap hold pair: {locked_kfs}"
+    locked_expr = clipper_engine.build_crop_x_expr(locked_kfs, max_x=1312)
+
+    def _eval_ffmpeg_expr(ff_expr: str, t_val: float) -> float:
+        py_expr = ff_expr.replace("clip(", "_clip(").replace("if(", "_iff(").replace("lt(", "_lt(")
+        return eval(py_expr, {"__builtins__": {}}, {
+            "t": t_val,
+            "_clip": lambda v, lo, hi: max(lo, min(hi, v)),
+            "_iff": lambda cond, a, b: a if cond else b,
+            "_lt": lambda a, b: a < b,
+        })
+
+    assert abs(_eval_ffmpeg_expr(locked_expr, 5.0) - locked_kfs[0][1]) < 1.0, "Camera drifted mid-shot!"
+    assert abs(_eval_ffmpeg_expr(locked_expr, 9.95) - locked_kfs[0][1]) < 1.0, "Camera drifted before cut!"
+    assert abs(_eval_ffmpeg_expr(locked_expr, 10.05) - 900.0) < 10.0, "Camera did not snap at cut!"
+    print("[OK] build_shot_locked_keyframes & build_crop_x_expr (locked shot + instant cut-snap)")
 
     energy = [0.3 if i < 10 else (0.9 if 12 <= i <= 55 else 0.55) for i in range(110)]
     heatmap = [{"start_time": 74.0, "end_time": 90.0, "value": 1.0}]
@@ -397,10 +478,41 @@ def run_tests() -> None:
     assert len(chunks) >= 3
     srt = clipper_engine.build_srt_content(chunks)
     assert "-->" in srt and "00:00:" in srt
+
+    def _parse_ass_sec(ts_s: str) -> float:
+        hh, mm, rest = ts_s.split(":")
+        ss, cs = rest.split(".")
+        return int(hh) * 3600 + int(mm) * 60 + int(ss) + int(cs) / 100.0
+
     for st_key in ("karaoke_box", "pop_bold", "minimal_clean"):
         ass = clipper_engine.build_ass_subtitles(chunks, style=st_key)
         assert "[V4+ Styles]" in ass and "Dialogue:" in ass
-    print("[OK] build_caption_chunks, build_srt_content & build_ass_subtitles (3 styles)")
+        style_line = next(ln for ln in ass.splitlines() if ln.startswith("Style: Default,"))
+        style_cols = style_line.split(",")
+        assert style_cols[15] == "1", f"Expected BorderStyle=1 (no solid black box) for {st_key}, got {style_cols[15]}"
+        dlines = [ln for ln in ass.splitlines() if ln.startswith("Dialogue:")]
+        prev_end = -1.0
+        for dl in dlines:
+            parts = dl.split(",", 9)
+            s_t, e_t, txt_t = _parse_ass_sec(parts[1]), _parse_ass_sec(parts[2]), parts[9]
+            assert s_t >= prev_end - 1e-6, f"Overlapping ASS dialogue in {st_key}: {prev_end} > {s_t}"
+            prev_end = e_t
+            # Ensure no mid-line \fscx inside active word highlight tags (only allowed inside \t(...) pop-in)
+            cleaned_pop = _re.sub(r"\\t\([^)]*\)", "", txt_t)
+            assert "\\fscx" not in cleaned_pop and "\\fscy" not in cleaned_pop, f"Mid-line jitter tag found in {st_key}: {txt_t}"
+
+    ass_split = clipper_engine.build_ass_subtitles(chunks, style="karaoke_box", position="bottom_safe", framing="dual_split")
+    split_style_cols = next(ln for ln in ass_split.splitlines() if ln.startswith("Style: Default,")).split(",")
+    assert split_style_cols[18] == "5" and split_style_cols[21] == "0", f"Expected Alignment=5, MarginV=0 for dual_split: {split_style_cols}"
+    print("[OK] build_ass_subtitles v2.2 (BorderStyle=1, zero jitter, zero overlap, dual_split seam Alignment=5)")
+
+    with tempfile.TemporaryDirectory() as hk_dir:
+        for fr in ("face_track", "dual_split"):
+            out_hk = os.path.join(hk_dir, f"hook_{fr}.png")
+            clipper_engine.render_hook_overlay_png("Rahasia Bikin Klip Yang Pasti Ditonton Sampai Habis", out_hk, res_w=1080, res_h=1920, framing=fr)
+            im = Image.open(out_hk)
+            assert im.mode == "RGBA" and im.size == (1080, 1920)
+    print("[OK] render_hook_overlay_png (translucent shadow pill for face_track & dual_split)")
 
     expr = clipper_engine.build_crop_x_expr([(0.0, 100), (2.0, 420), (4.0, 260)], max_x=800)
     assert "if(lt(t," in expr and "clip(" in expr
@@ -573,7 +685,7 @@ def run_tests() -> None:
             code, _, body = _http_req(f"{base}/api/health", headers=auth)
             assert code == 200
             hj = json.loads(body)
-            assert hj["version"] == "2.1.0" and hj["has_cookies"] is False and isinstance(hj["yunet_ready"], bool)
+            assert hj["version"] == "2.2.0" and hj["has_cookies"] is False and isinstance(hj["yunet_ready"], bool)
             assert hj["mode"] == "video_clipper" and hj["gpu_short"] == "L4" and hj["cpu_cores"] == 12
             print("[OK] /api/health v2.1 (auth, CORS, PNA preflight, has_cookies, yunet_ready)")
 

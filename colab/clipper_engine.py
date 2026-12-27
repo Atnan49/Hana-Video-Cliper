@@ -510,10 +510,13 @@ def _parse_json3_captions(raw_text: str) -> Tuple[List[Dict[str, Any]], List[Dic
         if not clean_line:
             continue
 
+        dropped_prefix = 0
         if segments:
+            orig_wc = len(clean_line.split())
             trimmed = _trim_rolling_overlap(segments[-1]["text"], clean_line)
             if not trimmed:
                 continue
+            dropped_prefix = max(0, orig_wc - len(trimmed.split()))
             clean_line = trimmed
             if t_start < segments[-1]["end"]:
                 segments[-1]["end"] = round(max(segments[-1]["start"] + 0.05, t_start), 3)
@@ -530,6 +533,8 @@ def _parse_json3_captions(raw_text: str) -> Tuple[List[Dict[str, Any]], List[Dic
                 w_st = t_start + max(0.0, _safe_float(s.get("tOffsetMs"), 0.0) / 1000.0)
                 for tok in wt.split():
                     seg_words.append({"word": tok, "start": round(w_st, 3), "end": round(w_st + 0.22, 3)})
+            if dropped_prefix > 0 and len(seg_words) > dropped_prefix:
+                seg_words = seg_words[dropped_prefix:]
             for i in range(len(seg_words) - 1):
                 seg_words[i]["end"] = round(max(seg_words[i]["start"] + 0.06, seg_words[i + 1]["start"]), 3)
         else:
@@ -538,6 +543,9 @@ def _parse_json3_captions(raw_text: str) -> Tuple[List[Dict[str, Any]], List[Dic
             for i, tok in enumerate(toks):
                 ws = t_start + i * step
                 seg_words.append({"word": tok, "start": round(ws, 3), "end": round(ws + step, 3)})
+
+        if words and seg_words and words[-1]["end"] > seg_words[0]["start"]:
+            words[-1]["end"] = round(max(words[-1]["start"] + 0.04, seg_words[0]["start"]), 3)
 
         words.extend(seg_words)
         segments.append({
@@ -844,8 +852,8 @@ def download_clip_sections(
             if on_progress:
                 on_progress(56.0 + (idx - 1) * (10.0 / len(merged)), f"Mengunduh potongan video {idx}/{len(merged)} ({int(s)}d–{int(e)}d)...")
             attempts = [
-                [*ck, "-f", "bv*[height<=1080]+ba/b[height<=1080]/best"],
-                [*ck, "--extractor-args", "youtube:player_client=android,tv_simply", "-f", "bv*[height<=1080]+ba/b[height<=1080]/best"],
+                [*ck, "-f", "bv*[height<=1080][height>=720]+ba/bv*[height<=1080]+ba/b[height<=1080]/best"],
+                [*ck, "--extractor-args", "youtube:player_client=android,tv_simply", "-f", "bv*[height<=1080][height>=720]+ba/bv*[height<=1080]+ba/b[height<=1080]/best"],
                 ["-f", "b[height<=1080]/b[height<=720]/best"],
             ]
             ok = False
@@ -930,12 +938,12 @@ def download_video_url(
     is_youtube = bool(re.search(r"(youtube\.com|youtu\.be)", clean_url, re.IGNORECASE))
     if is_youtube:
         attempts: List[Tuple[str, List[str]]] = [
-            ("default", [*cookie_args, "-f", "bv*[height<=1080]+ba/b[height<=1080]/best"]),
-            ("android,tv_simply", [*cookie_args, "--extractor-args", "youtube:player_client=android,tv_simply", "-f", "bv*[height<=1080]+ba/b[height<=1080]/best"]),
+            ("default", [*cookie_args, "-f", "bv*[height<=1080][height>=720]+ba/bv*[height<=1080]+ba/b[height<=1080]/best"]),
+            ("android,tv_simply", [*cookie_args, "--extractor-args", "youtube:player_client=android,tv_simply", "-f", "bv*[height<=1080][height>=720]+ba/bv*[height<=1080]+ba/b[height<=1080]/best"]),
             ("single-stream", ["--extractor-args", "youtube:player_client=default,-web_embedded", "-f", "b[height<=1080]/b[height<=720]/best"]),
         ]
     else:
-        attempts = [("default", [*cookie_args, "-f", "bv*[height<=1080]+ba/b[height<=1080]/best"])]
+        attempts = [("default", [*cookie_args, "-f", "bv*[height<=1080][height>=720]+ba/bv*[height<=1080]+ba/b[height<=1080]/best"])]
 
     if on_progress:
         on_progress(5.0, "Mengunduh video dari link sumber...")
@@ -1806,7 +1814,7 @@ def build_caption_chunks(
     clip_start: float,
     clip_end: float,
     max_words: int = 3,
-    max_chars: int = 20,
+    max_chars: int = 18,
 ) -> List[Dict[str, Any]]:
     rel_words: List[Dict[str, Any]] = []
     clip_dur = max(0.2, clip_end - clip_start)
@@ -1818,6 +1826,13 @@ def build_caption_chunks(
             continue
         rs = max(0.0, ws - clip_start)
         re_ = min(clip_dur, max(rs + 0.08, we - clip_start))
+        if rel_words and rs < rel_words[-1]["end"]:
+            rel_words[-1]["end"] = round(max(rel_words[-1]["start"] + 0.05, rs), 3)
+            if rs < rel_words[-1]["end"]:
+                rs = rel_words[-1]["end"]
+                re_ = min(clip_dur, max(rs + 0.06, re_))
+        if re_ <= rs:
+            continue
         rel_words.append({"word": tok, "start": round(rs, 3), "end": round(re_, 3)})
 
     chunks: List[Dict[str, Any]] = []
@@ -1826,7 +1841,8 @@ def build_caption_chunks(
     for w in rel_words:
         wl = len(w["word"])
         gap = (w["start"] - buf[-1]["end"]) if buf else 0.0
-        if buf and (len(buf) >= max_words or buf_chars + 1 + wl > max_chars or gap > 0.65):
+        prev_ended_sentence = bool(buf and buf[-1]["word"].endswith((".", "!", "?")))
+        if buf and (prev_ended_sentence or len(buf) >= max_words or buf_chars + 1 + wl > max_chars or gap > 0.65):
             chunks.append({"start": buf[0]["start"], "end": buf[-1]["end"], "words": buf, "text": " ".join(x["word"] for x in buf)})
             buf = [w]
             buf_chars = wl
@@ -1855,24 +1871,63 @@ def build_ass_subtitles(
     position: str = "bottom_safe",
     res_w: int = WIDTH,
     res_h: int = HEIGHT,
+    framing: str = "face_track",
 ) -> str:
     style_key = str(style or "karaoke_box").lower()
+    framing_key = str(framing or "face_track").lower()
     scale = res_h / 1920.0
-    margin_v = int(round((680 if position == "mid_lower" else 420) * scale))
+
+    if framing_key == "dual_split" and position == "bottom_safe":
+        alignment = 5
+        margin_v = 0
+    else:
+        alignment = 2
+        margin_v = int(round((640 if position == "mid_lower" else 390) * scale))
     margin_lr = int(round(76 * (res_w / 1080.0)))
 
     if style_key == "pop_bold":
-        font_size = int(round(72 * scale))
-        primary_col, active_tag, reset_tag = "&H00FFFFFF", r"{\c&H004BF5FA&\fscx108\fscy108}", r"{\c&H00FFFFFF&\fscx100\fscy100}"
-        border_style, outline, shadow, back_col, bold, upper = 1, max(2, int(round(6 * scale))), max(1, int(round(3 * scale))), "&H80000000", -1, True
+        font_name = "Montserrat ExtraBold"
+        font_size = int(round(78 * scale))
+        primary_col = "&H00FFFFFF"
+        outline_col = "&H0009090B"
+        back_col = "&H96000000"
+        border_style = 1
+        outline = max(4, int(round(8 * scale)))
+        shadow = max(2, int(round(4 * scale)))
+        bold = -1
+        upper = True
+        active_even = r"{\c&H005EEB4B&}"
+        active_odd = r"{\c&H001CE8FF&}"
+        reset_tag = r"{\c&H00FFFFFF&}"
     elif style_key == "minimal_clean":
-        font_size = int(round(56 * scale))
-        primary_col, active_tag, reset_tag = "&H26E4E4E7", r"{\c&H00FAFAFA&\b1}", r"{\c&H26E4E4E7&\b0}"
-        border_style, outline, shadow, back_col, bold, upper = 1, max(1, int(round(2.5 * scale))), max(1, int(round(2.5 * scale))), "&H90000000", 0, False
+        font_name = "Plus Jakarta Sans"
+        font_size = int(round(58 * scale))
+        primary_col = "&H00D4D4D8"
+        outline_col = "&H2809090B"
+        back_col = "&H80000000"
+        border_style = 1
+        outline = max(2, int(round(3.5 * scale)))
+        shadow = max(1, int(round(2.5 * scale)))
+        bold = -1
+        upper = False
+        active_even = r"{\c&H00FFFFFF&}"
+        active_odd = active_even
+        reset_tag = r"{\c&H00D4D4D8&}"
     else:
-        font_size = int(round(60 * scale))
-        primary_col, active_tag, reset_tag = "&H00F8FAFC", r"{\c&H00F8BD38&\fscx106\fscy106}", r"{\c&H00F8FAFC&\fscx100\fscy100}"
-        border_style, outline, shadow, back_col, bold, upper = 3, max(8, int(round(16 * scale))), 0, "&H3209090B", -1, False
+        # Default: OpusClip / CapCut Pro style (clean outline + soft shadow, zero black box)
+        font_name = "Montserrat ExtraBold"
+        font_size = int(round(72 * scale))
+        primary_col = "&H00FFFFFF"
+        outline_col = "&H0009090B"
+        back_col = "&H88000000"
+        border_style = 1
+        outline = max(3, int(round(6.5 * scale)))
+        shadow = max(2, int(round(3.5 * scale)))
+        bold = -1
+        upper = False
+        active_even = r"{\c&H0026E0FF&}"
+        active_odd = active_even
+        reset_tag = r"{\c&H00FFFFFF&}"
 
     header = "\n".join([
         "[Script Info]", "ScriptType: v4.00+", f"PlayResX: {res_w}", f"PlayResY: {res_h}",
@@ -1881,26 +1936,44 @@ def build_ass_subtitles(
         "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, "
         "Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, "
         "Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
-        f"Style: Default,Plus Jakarta Sans,{font_size},{primary_col},&H00FFFFFF,&H0009090B,{back_col},"
-        f"{bold},0,0,0,100,100,0,0,{border_style},{outline},{shadow},2,{margin_lr},{margin_lr},{margin_v},1",
+        f"Style: Default,{font_name},{font_size},{primary_col},&H00FFFFFF,{outline_col},{back_col},"
+        f"{bold},0,0,0,100,100,0,0,{border_style},{outline},{shadow},{alignment},{margin_lr},{margin_lr},{margin_v},1",
         "", "[Events]",
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
     ])
-    events: List[str] = []
-    for ch in chunks or []:
+
+    raw_events: List[Tuple[float, float, str]] = []
+    pop_in_tag = r"{\t(0,70,\fscx103\fscy103)\t(70,145,\fscx100\fscy100)}"
+    for ch_idx, ch in enumerate(chunks or []):
         cw = ch.get("words") or []
         if not cw:
             continue
+        active_tag = active_even if (ch_idx % 2 == 0) else active_odd
         for ai, aw in enumerate(cw):
             es = _safe_float(aw.get("start"), 0.0)
-            ee = max(es + 0.06, _safe_float(cw[ai + 1].get("start"), aw.get("end", es + 0.25))) if ai < len(cw) - 1 else max(es + 0.14, _safe_float(aw.get("end"), es + 0.35))
+            if ai < len(cw) - 1:
+                ee = max(es + 0.06, _safe_float(cw[ai + 1].get("start"), aw.get("end", es + 0.25)))
+            else:
+                ee = max(es + 0.14, _safe_float(aw.get("end"), es + 0.35))
             parts = []
             for j, w in enumerate(cw):
                 txt = _escape_ass_text(w.get("word", ""))
                 if upper:
                     txt = txt.upper()
                 parts.append(f"{active_tag}{txt}{reset_tag}" if j == ai else txt)
-            events.append(f"Dialogue: 0,{_fmt_ass_time(es)},{_fmt_ass_time(ee)},Default,,0,0,0,,{' '.join(parts)}")
+            line_txt = " ".join(parts)
+            if ai == 0:
+                line_txt = f"{pop_in_tag}{line_txt}"
+            raw_events.append((es, ee, line_txt))
+
+    raw_events.sort(key=lambda ev: ev[0])
+    events: List[str] = []
+    for i, (es, ee, line_txt) in enumerate(raw_events):
+        if i + 1 < len(raw_events):
+            ee = min(ee, raw_events[i + 1][0])
+        if ee <= es + 0.02:
+            continue
+        events.append(f"Dialogue: 0,{_fmt_ass_time(es)},{_fmt_ass_time(ee)},Default,,0,0,0,,{line_txt}")
     return header + "\n" + "\n".join(events) + "\n"
 
 
@@ -1908,6 +1981,9 @@ def _load_pil_font(size: int, bold: bool = True):
     from PIL import ImageFont
 
     candidates = [
+        "/usr/share/fonts/truetype/hana/Montserrat-ExtraBold.ttf" if bold else "/usr/share/fonts/truetype/hana/PlusJakartaSans-Bold.ttf",
+        "/usr/share/fonts/truetype/hana/PlusJakartaSans-ExtraBold.ttf",
+        "/usr/share/fonts/truetype/hana/PlusJakartaSans-Bold.ttf",
         "/usr/share/fonts/truetype/plus-jakarta-sans/PlusJakartaSans-ExtraBold.ttf" if bold else "/usr/share/fonts/truetype/plus-jakarta-sans/PlusJakartaSans-Bold.ttf",
         "/usr/share/fonts/truetype/plus-jakarta-sans/PlusJakartaSans-SemiBold.ttf",
         "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
@@ -1922,54 +1998,210 @@ def _load_pil_font(size: int, bold: bool = True):
     return ImageFont.load_default()
 
 
-def render_hook_overlay_png(title: str, out_png: str, res_w: int = WIDTH, res_h: int = HEIGHT) -> str:
-    from PIL import Image, ImageDraw
+def render_hook_overlay_png(
+    title: str,
+    out_png: str,
+    res_w: int = WIDTH,
+    res_h: int = HEIGHT,
+    framing: str = "face_track",
+) -> str:
+    from PIL import Image, ImageDraw, ImageFilter
 
     os.makedirs(os.path.dirname(out_png) or ".", exist_ok=True)
     img = Image.new("RGBA", (res_w, res_h), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(img, "RGBA")
     text = str(title or "").strip()
     if not text:
         img.save(out_png, format="PNG")
         return out_png
 
     scale = res_h / 1920.0
-    font_size = max(24, int(round(48 * scale)))
+    is_split = str(framing or "face_track").lower() == "dual_split"
+    font_size = max(22, int(round((40 if is_split else 46) * scale)))
     font = _load_pil_font(font_size, bold=True)
+    max_lines = 1 if is_split else 2
     max_text_w = int(res_w * 0.78)
+
+    measure = ImageDraw.Draw(img, "RGBA")
     lines: List[str] = []
     cur = ""
     for w in text.split():
         cand = f"{cur} {w}".strip()
-        bb = draw.textbbox((0, 0), cand, font=font)
+        bb = measure.textbbox((0, 0), cand, font=font)
         if cur and (bb[2] - bb[0]) > max_text_w:
+            if len(lines) + 1 >= max_lines:
+                # Fit remaining words gracefully with ellipsis when constrained to 1 line
+                ell = cur.rstrip(".,;:") + "…"
+                while len(ell) > 6 and (measure.textbbox((0, 0), ell, font=font)[2] - measure.textbbox((0, 0), ell, font=font)[0]) > max_text_w:
+                    ell = ell[:-2].rstrip() + "…"
+                lines.append(ell)
+                cur = ""
+                break
             lines.append(cur)
             cur = w
         else:
             cur = cand
-    if cur:
+    if cur and len(lines) < max_lines:
         lines.append(cur)
-    lines = lines[:2]
+    lines = lines[:max_lines]
 
     lh_list = []
     max_lw = 0
     for ln in lines:
-        bb = draw.textbbox((0, 0), ln, font=font)
+        bb = measure.textbbox((0, 0), ln, font=font)
         max_lw = max(max_lw, bb[2] - bb[0])
         lh_list.append(max(font_size, bb[3] - bb[1]))
 
-    pad_x, pad_y, line_gap = int(round(34 * scale)), int(round(20 * scale)), int(round(10 * scale))
-    box_w = min(int(res_w * 0.9), max_lw + pad_x * 2)
+    pad_x = int(round(32 * scale))
+    pad_y = int(round(18 * scale))
+    line_gap = int(round(8 * scale))
+    box_w = min(int(res_w * 0.88), max_lw + pad_x * 2)
     box_h = sum(lh_list) + line_gap * max(0, len(lines) - 1) + pad_y * 2
-    x0, y0 = (res_w - box_w) // 2, int(round(215 * scale))
-    draw.rounded_rectangle([x0, y0, x0 + box_w, y0 + box_h], radius=int(round(20 * scale)), fill=(9, 9, 11, 215), outline=(250, 250, 250, 75), width=max(1, int(round(2 * scale))))
+    x0 = (res_w - box_w) // 2
+    y0 = int(round((78 if is_split else 165) * scale))
+    radius = int(round(20 * scale))
+
+    # Subtle soft drop shadow behind translucent header pill
+    shadow_layer = Image.new("RGBA", (res_w, res_h), (0, 0, 0, 0))
+    s_draw = ImageDraw.Draw(shadow_layer, "RGBA")
+    sh_off = int(round(8 * scale))
+    s_draw.rounded_rectangle(
+        [x0, y0 + sh_off, x0 + box_w, y0 + box_h + sh_off],
+        radius=radius,
+        fill=(0, 0, 0, 120),
+    )
+    shadow_layer = shadow_layer.filter(ImageFilter.GaussianBlur(radius=max(2, int(round(12 * scale)))))
+    img = Image.alpha_composite(img, shadow_layer)
+
+    draw = ImageDraw.Draw(img, "RGBA")
+    draw.rounded_rectangle(
+        [x0, y0, x0 + box_w, y0 + box_h],
+        radius=radius,
+        fill=(9, 9, 11, 168),
+        outline=(255, 255, 255, 36),
+        width=max(1, int(round(1.5 * scale))),
+    )
     cy = y0 + pad_y
     for ln, lh in zip(lines, lh_list):
         bb = draw.textbbox((0, 0), ln, font=font)
         draw.text(((res_w - (bb[2] - bb[0])) // 2, cy - bb[1]), ln, font=font, fill=(250, 250, 250, 255))
         cy += lh + line_gap
+
     img.save(out_png, format="PNG")
     return out_png
+
+
+def compute_dual_split_stats(
+    frame_boxes_list: Sequence[Sequence[Tuple[float, float, float]]],
+    src_w: int,
+    src_h: int,
+) -> Dict[str, Any]:
+    """Detect true simultaneous two-speaker shots (avoids false positives on shot-reverse-shot)."""
+    total_samples = len(frame_boxes_list)
+    both_count = 0
+    left_cxs: List[float] = []
+    left_cys: List[float] = []
+    right_cxs: List[float] = []
+    right_cys: List[float] = []
+
+    for boxes in frame_boxes_list:
+        if len(boxes) < 2:
+            continue
+        left_candidates = [b for b in boxes if b[0] < src_w * 0.47]
+        right_candidates = [b for b in boxes if b[0] > src_w * 0.53]
+        if not left_candidates or not right_candidates:
+            continue
+        best_left = max(left_candidates, key=lambda b: b[2])
+        best_right = max(right_candidates, key=lambda b: b[2])
+        if abs(best_right[0] - best_left[0]) < src_w * 0.22:
+            continue
+        area_min = max(1e-6, min(best_left[2], best_right[2]))
+        area_ratio = max(best_left[2], best_right[2]) / area_min
+        if area_ratio < 0.35 or area_ratio > 2.8:
+            continue
+        both_count += 1
+        left_cxs.append(best_left[0])
+        left_cys.append(best_left[1])
+        right_cxs.append(best_right[0])
+        right_cys.append(best_right[1])
+
+    dual_detected = bool(total_samples > 0 and (both_count / total_samples) >= 0.45)
+
+    def _med(vals: List[float], fallback: int) -> int:
+        if not vals:
+            return fallback
+        s = sorted(vals)
+        return int(round(s[len(s) // 2]))
+
+    return {
+        "dual_detected": dual_detected,
+        "left_cx": _med(left_cxs, int(src_w * 0.27)),
+        "left_cy": _med(left_cys, int(src_h * 0.40)),
+        "right_cx": _med(right_cxs, int(src_w * 0.73)),
+        "right_cy": _med(right_cys, int(src_h * 0.40)),
+        "both_ratio": round(both_count / total_samples, 3) if total_samples > 0 else 0.0,
+    }
+
+
+def build_shot_locked_keyframes(
+    shot_segments: Sequence[Sequence[Tuple[float, float]]],
+    crop_w: int,
+    max_x: int,
+) -> List[Tuple[float, int]]:
+    """Lock stationary camera shots at median x and snap instantaneously across scene cuts."""
+    bound = max(0, int(max_x))
+    center_x = bound // 2
+    valid_shots = [list(s) for s in shot_segments if s]
+    if not valid_shots:
+        return [(0.0, center_x)]
+
+    lock_thresh = max(24, int(crop_w * 0.14))
+    deadzone = max(20, int(crop_w * 0.09))
+    alpha = 0.22
+    out: List[Tuple[float, int]] = []
+
+    for s_idx, shot in enumerate(valid_shots):
+        pts = [(max(0.0, float(t)), max(0.0, min(float(bound), float(x)))) for t, x in shot]
+        xs = sorted(x for _, x in pts)
+        t_start = pts[0][0]
+        t_end = pts[-1][0]
+        shot_range = xs[-1] - xs[0]
+
+        if shot_range <= lock_thresh:
+            med_x = int(round(xs[len(xs) // 2]))
+            shot_kfs: List[Tuple[float, int]] = [(round(t_start, 3), med_x)]
+            if t_end > t_start + 0.05:
+                shot_kfs.append((round(t_end, 3), med_x))
+        else:
+            smooth_x = pts[0][1]
+            cur_x = int(round(smooth_x))
+            last_emit_t = t_start
+            shot_kfs = [(round(t_start, 3), cur_x)]
+            for t, tx in pts[1:]:
+                if abs(tx - smooth_x) > deadzone:
+                    smooth_x = smooth_x * (1.0 - alpha) + tx * alpha
+                    new_x = int(round(max(0.0, min(float(bound), smooth_x))))
+                    if abs(new_x - cur_x) >= max(8, int(deadzone * 0.35)):
+                        if t - last_emit_t > 0.8:
+                            hold_t = max(last_emit_t + 0.01, t - 0.04)
+                            shot_kfs.append((round(hold_t, 3), cur_x))
+                        shot_kfs.append((round(t, 3), new_x))
+                        cur_x = new_x
+                        last_emit_t = t
+            if t_end > shot_kfs[-1][0] + 0.05:
+                shot_kfs.append((round(t_end, 3), cur_x))
+
+        if s_idx > 0 and out:
+            prev_t, prev_x = out[-1]
+            new_start_x = shot_kfs[0][1]
+            if new_start_x != prev_x:
+                hold_t = max(prev_t + 0.006, t_start - 0.01)
+                if hold_t < t_start:
+                    out.append((round(hold_t, 3), prev_x))
+            out.extend(shot_kfs)
+        else:
+            out.extend(shot_kfs)
+
+    return out or [(0.0, center_x)]
 
 
 def build_crop_x_expr(keyframes: Sequence[Tuple[float, int]], max_x: int) -> str:
@@ -1979,21 +2211,32 @@ def build_crop_x_expr(keyframes: Sequence[Tuple[float, int]], max_x: int) -> str
     pts = sorted([(max(0.0, float(t)), max(0, min(bound, int(round(x))))) for t, x in keyframes], key=lambda p: p[0])
     dedup: List[Tuple[float, int]] = []
     for t, x in pts:
-        if dedup and abs(t - dedup[-1][0]) < 0.04:
+        if dedup and abs(t - dedup[-1][0]) < 0.005:
             dedup[-1] = (t, x)
         else:
             dedup.append((t, x))
-    if len(dedup) > 25:
-        step = (len(dedup) - 1) / 24.0
-        dedup = [dedup[int(round(i * step))] for i in range(25)]
+    if len(dedup) > 60:
+        # Preserve adjacent cut-snap pairs (dt <= 0.05s with significant jump) when downsampling
+        keep_indices = {0, len(dedup) - 1}
+        for i in range(len(dedup) - 1):
+            if (dedup[i + 1][0] - dedup[i][0]) <= 0.05 and abs(dedup[i + 1][1] - dedup[i][1]) > 15:
+                keep_indices.add(i)
+                keep_indices.add(i + 1)
+        if len(keep_indices) < 60:
+            step = max(1.0, (len(dedup) - 1) / float(60 - len(keep_indices)))
+            pos = 0.0
+            while len(keep_indices) < 60 and int(round(pos)) < len(dedup):
+                keep_indices.add(int(round(pos)))
+                pos += step
+        dedup = [dedup[i] for i in sorted(keep_indices)[:60]]
     if len(dedup) == 1:
         return str(dedup[0][1])
     expr = str(dedup[-1][1])
     for i in range(len(dedup) - 2, -1, -1):
         t0, x0 = dedup[i]
         t1, x1 = dedup[i + 1]
-        seg_expr = str(x0) if x0 == x1 else f"{x0}+{(x1 - x0) / max(0.001, t1 - t0):.3f}*(t-{t0:.2f})"
-        expr = f"if(lt(t,{t1:.2f}),{seg_expr},{expr})"
+        seg_expr = str(x0) if x0 == x1 else f"{x0}+{(x1 - x0) / max(0.001, t1 - t0):.3f}*(t-{t0:.3f})"
+        expr = f"if(lt(t,{t1:.3f}),{seg_expr},{expr})"
     return f"clip({expr},0,{bound})"
 
 
@@ -2022,7 +2265,7 @@ def analyze_clip_speakers(
     src_h: int,
     crop_w: int,
 ) -> Dict[str, Any]:
-    """Single-pass speaker analysis via YuNet/Haar returning primary trajectory & dual-split centers."""
+    """Single-pass speaker analysis via YuNet/Haar returning shot-locked trajectory & simultaneous dual-split centers."""
     max_x = max(0, src_w - crop_w)
     center_x = max_x // 2
     fallback = {
@@ -2030,7 +2273,9 @@ def analyze_clip_speakers(
         "single_keyframes": [(0.0, center_x)],
         "dual_detected": False,
         "left_cx": int(src_w * 0.27),
+        "left_cy": int(src_h * 0.40),
         "right_cx": int(src_w * 0.73),
+        "right_cy": int(src_h * 0.40),
     }
     if not video_path or not os.path.isfile(video_path):
         return fallback
@@ -2057,12 +2302,10 @@ def analyze_clip_speakers(
         cap.set(cv2.CAP_PROP_POS_FRAMES, start_f)
 
         prev_hist = None
-        smooth_x = float(center_x)
-        initialized = False
-        raw_pts: List[Tuple[float, int]] = []
-        left_samples: List[float] = []
-        right_samples: List[float] = []
-        total_samples = 0
+        prev_gray = None
+        frame_boxes_list: List[List[Tuple[float, float, float]]] = []
+        shot_segments: List[List[Tuple[float, float]]] = [[]]
+        last_target_x = float(center_x)
         fi = start_f
 
         while fi <= end_f:
@@ -2070,15 +2313,21 @@ def analyze_clip_speakers(
             if not ok:
                 break
             if (fi - start_f) % sample_step == 0:
-                total_samples += 1
                 t_rel = max(0.0, (fi - start_f) / fps)
                 small = cv2.resize(frame, (small_w, small_h))
                 gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
 
                 hist = cv2.calcHist([gray], [0], None, [32], [0, 256])
                 cv2.normalize(hist, hist)
-                is_cut = bool(prev_hist is not None and cv2.compareHist(prev_hist, hist, cv2.HISTCMP_CORREL) < 0.65)
+                hist_cut = bool(prev_hist is not None and cv2.compareHist(prev_hist, hist, cv2.HISTCMP_CORREL) < 0.68)
+                diff_cut = bool(prev_gray is not None and float(cv2.absdiff(prev_gray, gray).mean()) > 26.0)
+                is_cut = hist_cut or diff_cut
                 prev_hist = hist
+                prev_gray = gray
+
+                if is_cut and shot_segments[-1]:
+                    shot_segments.append([])
+                    last_target_x = float(center_x)
 
                 boxes: List[Tuple[float, float, float, float]] = []
                 if det_kind == "yunet":
@@ -2096,47 +2345,33 @@ def analyze_clip_speakers(
                     for fx, fy, fw, fh in found:
                         boxes.append((float(fx), float(fy), float(fw), float(fh)))
 
+                src_boxes: List[Tuple[float, float, float]] = []
                 if boxes:
-                    # Cluster left/right speakers for podcast Dual Split detection
-                    cxs_src = [((b[0] + b[2] * 0.5) / scale, b[2] * b[3]) for b in boxes]
-                    for cx_val, _area in cxs_src:
-                        if cx_val < src_w * 0.46:
-                            left_samples.append(cx_val)
-                        elif cx_val > src_w * 0.54:
-                            right_samples.append(cx_val)
+                    for bx, by, bw, bh in boxes:
+                        cx_src = (bx + bw * 0.5) / scale
+                        cy_src = (by + bh * 0.5) / scale
+                        area_src = (bw * bh) / max(1e-6, scale * scale)
+                        src_boxes.append((cx_src, cy_src, area_src))
 
                     fx, fy, fw, fh = max(boxes, key=lambda b: b[2] * b[3])
                     face_cx_src = (fx + fw * 0.5) / scale
-                    target_x = max(0.0, min(float(max_x), face_cx_src - crop_w * 0.5))
-                    if not initialized or is_cut:
-                        smooth_x = target_x
-                        initialized = True
-                    elif abs(target_x - smooth_x) > crop_w * 0.04:
-                        smooth_x = smooth_x * 0.72 + target_x * 0.28
-                elif is_cut:
-                    smooth_x = float(center_x)
-                raw_pts.append((round(t_rel, 2), int(round(smooth_x))))
+                    last_target_x = max(0.0, min(float(max_x), face_cx_src - crop_w * 0.5))
+
+                frame_boxes_list.append(src_boxes)
+                shot_segments[-1].append((t_rel, last_target_x))
             fi += 1
 
-        simplified = [raw_pts[0]] if raw_pts else [(0.0, center_x)]
-        for t, x in raw_pts[1:-1]:
-            if abs(x - simplified[-1][1]) >= max(10, int(crop_w * 0.03)):
-                simplified.append((t, x))
-        if len(raw_pts) > 1:
-            simplified.append(raw_pts[-1])
-
-        left_ok = total_samples > 0 and (len(left_samples) / total_samples) >= 0.30
-        right_ok = total_samples > 0 and (len(right_samples) / total_samples) >= 0.30
-        left_cx = int(sorted(left_samples)[len(left_samples) // 2]) if left_samples else int(src_w * 0.27)
-        right_cx = int(sorted(right_samples)[len(right_samples) // 2]) if right_samples else int(src_w * 0.73)
-        dual_detected = bool(left_ok and right_ok and abs(right_cx - left_cx) >= src_w * 0.22)
+        dual_stats = compute_dual_split_stats(frame_boxes_list, src_w, src_h)
+        kfs = build_shot_locked_keyframes(shot_segments, crop_w, max_x)
 
         return {
             "detector": det_kind,
-            "single_keyframes": simplified,
-            "dual_detected": dual_detected,
-            "left_cx": left_cx,
-            "right_cx": right_cx,
+            "single_keyframes": kfs,
+            "dual_detected": dual_stats["dual_detected"],
+            "left_cx": dual_stats["left_cx"],
+            "left_cy": dual_stats["left_cy"],
+            "right_cx": dual_stats["right_cx"],
+            "right_cy": dual_stats["right_cy"],
         }
     finally:
         cap.release()
@@ -2149,8 +2384,10 @@ def build_dual_split_filter(
     out_h: int,
     left_cx: int,
     right_cx: int,
+    left_cy: Optional[int] = None,
+    right_cy: Optional[int] = None,
 ) -> str:
-    """Build FFmpeg filtergraph stacking left (top) and right (bottom) speakers in 9:16."""
+    """Build FFmpeg filtergraph stacking left (top) and right (bottom) speakers in 9:16 with eye-line Y framing."""
     half_h = _even(out_h / 2.0)
     pane_ratio = out_w / float(max(1, half_h))
     crop_w = _even(min(src_w * 0.56, src_h * pane_ratio))
@@ -2159,19 +2396,24 @@ def build_dual_split_filter(
         crop_w = _even(src_w)
     if crop_h > src_h:
         crop_h = _even(src_h)
-    y_off = max(0, (src_h - crop_h) // 2)
-    y_off -= y_off % 2
+
+    lcy = int(src_h * 0.40) if left_cy is None else int(left_cy)
+    rcy = int(src_h * 0.40) if right_cy is None else int(right_cy)
 
     lx = int(max(0, min(src_w - crop_w, round(left_cx - crop_w * 0.5))))
     rx = int(max(0, min(src_w - crop_w, round(right_cx - crop_w * 0.5))))
+    ly = int(max(0, min(src_h - crop_h, round(lcy - crop_h * 0.38))))
+    ry = int(max(0, min(src_h - crop_h, round(rcy - crop_h * 0.38))))
     lx -= lx % 2
     rx -= rx % 2
+    ly -= ly % 2
+    ry -= ry % 2
 
     return (
         f"[0:v]setpts=PTS-STARTPTS,split=2[sl][sr];"
-        f"[sl]crop=w={crop_w}:h={crop_h}:x={lx}:y={y_off},scale={out_w}:{half_h}:flags=lanczos[top];"
-        f"[sr]crop=w={crop_w}:h={crop_h}:x={rx}:y={y_off},scale={out_w}:{half_h}:flags=lanczos[bot];"
-        f"[top][bot]vstack=inputs=2,drawbox=x=0:y={half_h - 1}:w={out_w}:h=2:color=0x09090B@0.9:t=fill[v0]"
+        f"[sl]crop=w={crop_w}:h={crop_h}:x={lx}:y={ly},scale={out_w}:{half_h}:flags=lanczos,unsharp=5:5:0.45:3:3:0.0[top];"
+        f"[sr]crop=w={crop_w}:h={crop_h}:x={rx}:y={ry},scale={out_w}:{half_h}:flags=lanczos,unsharp=5:5:0.45:3:3:0.0[bot];"
+        f"[top][bot]vstack=inputs=2,drawbox=x=0:y={half_h - 2}:w={out_w}:h=4:color=0x09090B@0.95:t=fill[v0]"
     )
 
 
@@ -2184,7 +2426,7 @@ def render_clip_assets(
     cancel_event: Optional[threading.Event] = None,
     video_start_offset: float = 0.0,
 ) -> Dict[str, Any]:
-    """Render one vertical 9:16 clip (auto, face_track, dual_split, or blur_fit) with NVENC guardrails."""
+    """Render one vertical 9:16 clip (auto, face_track, dual_split, or blur_fit) with OpusClip/CapCut Pro polish."""
     os.makedirs(out_dir, exist_ok=True)
     if cancel_event and cancel_event.is_set():
         raise RuntimeError("CANCELLED")
@@ -2201,7 +2443,7 @@ def render_clip_assets(
     sub_style = str(clip_cfg.get("subtitle_style") or "karaoke_box").lower()
     sub_pos = str(clip_cfg.get("subtitle_pos") or "bottom_safe").lower()
     show_subs = bool(clip_cfg.get("show_subtitles", True))
-    show_hook = bool(clip_cfg.get("show_hook_title", True))
+    show_hook = bool(clip_cfg.get("show_hook_title", False))
     is_draft = str(clip_cfg.get("quality") or "hd").lower() == "draft"
     out_w, out_h = (720, 1280) if is_draft else (WIDTH, HEIGHT)
     title = str(clip_cfg.get("title") or "").strip()
@@ -2212,27 +2454,9 @@ def render_clip_assets(
     out_thumb = os.path.join(out_dir, "clip_thumb.png")
     out_hook = os.path.join(out_dir, "hook_overlay.png")
 
-    chunks = build_caption_chunks(words, start, end)
-    with open(out_srt, "w", encoding="utf-8") as f:
-        f.write(build_srt_content(chunks))
-
-    has_ass = False
-    if show_subs and chunks:
-        with open(out_ass, "w", encoding="utf-8") as f:
-            f.write(build_ass_subtitles(chunks, style=sub_style, position=sub_pos, res_w=out_w, res_h=out_h))
-        has_ass = True
-
-    has_hook = False
-    if show_hook and title:
-        render_hook_overlay_png(title, out_hook, res_w=out_w, res_h=out_h)
-        has_hook = True
-
+    # Resolve speaker framing first so subtitles & hook overlay match the actual layout
     probed = probe_video(video_path)
     src_w, src_h = probed["width"], probed["height"]
-    inputs = ["-ss", f"{seek_start:.3f}", "-t", f"{dur:.3f}", "-i", video_path]
-    if has_hook:
-        inputs.extend(["-i", out_hook])
-
     target_ratio = out_w / float(out_h)
     crop_h = _even(src_h)
     crop_w = min(_even(src_w), _even(crop_h * target_ratio))
@@ -2246,34 +2470,70 @@ def render_clip_assets(
     elif req_framing == "auto":
         resolved_framing = "face_track"
 
+    chunks = build_caption_chunks(words, start, end)
+    with open(out_srt, "w", encoding="utf-8") as f:
+        f.write(build_srt_content(chunks))
+
+    has_ass = False
+    if show_subs and chunks:
+        with open(out_ass, "w", encoding="utf-8") as f:
+            f.write(build_ass_subtitles(chunks, style=sub_style, position=sub_pos, res_w=out_w, res_h=out_h, framing=resolved_framing))
+        has_ass = True
+
+    has_hook = False
+    if show_hook and title:
+        render_hook_overlay_png(title, out_hook, res_w=out_w, res_h=out_h, framing=resolved_framing)
+        has_hook = True
+
+    inputs = ["-ss", f"{seek_start:.3f}", "-t", f"{dur:.3f}", "-i", video_path]
+    if has_hook:
+        inputs.extend(["-loop", "1", "-t", f"{min(3.8, dur):.2f}", "-i", out_hook])
+
     filters: List[str] = []
     if resolved_framing == "blur_fit":
         filters.append(
             f"[0:v]setpts=PTS-STARTPTS,split=2[bg][fg];"
             f"[bg]scale={out_w}:{out_h}:force_original_aspect_ratio=increase,"
-            f"crop={out_w}:{out_h},gblur=sigma=28,eq=brightness=-0.16:saturation=0.9[bgb];"
+            f"crop={out_w}:{out_h},gblur=sigma=36,eq=brightness=-0.22:contrast=1.04:saturation=0.85[bgb];"
             f"[fg]scale={out_w}:{out_h}:force_original_aspect_ratio=decrease[fgs];"
             f"[bgb][fgs]overlay=(W-w)/2:(H-h)/2[v0]"
         )
     elif resolved_framing == "dual_split" and src_w > src_h:
         lcx = analysis["left_cx"] if analysis else int(src_w * 0.27)
+        lcy = analysis["left_cy"] if analysis else int(src_h * 0.40)
         rcx = analysis["right_cx"] if analysis else int(src_w * 0.73)
-        filters.append(build_dual_split_filter(src_w, src_h, out_w, out_h, lcx, rcx))
+        rcy = analysis["right_cy"] if analysis else int(src_h * 0.40)
+        filters.append(build_dual_split_filter(src_w, src_h, out_w, out_h, lcx, rcx, left_cy=lcy, right_cy=rcy))
     elif src_w / float(max(1, src_h)) > target_ratio:
         kfs = analysis["single_keyframes"] if analysis else [(0.0, max(0, (src_w - crop_w) // 2))]
         x_expr = build_crop_x_expr(kfs, max(0, src_w - crop_w))
         y_off = max(0, (src_h - crop_h) // 2)
-        filters.append(f"[0:v]setpts=PTS-STARTPTS,crop=w={crop_w}:h={crop_h}:x='{x_expr}':y={y_off},scale={out_w}:{out_h}:flags=lanczos[v0]")
+        filters.append(
+            f"[0:v]setpts=PTS-STARTPTS,crop=w={crop_w}:h={crop_h}:x='{x_expr}':y={y_off},"
+            f"scale={out_w}:{out_h}:flags=lanczos,unsharp=5:5:0.45:3:3:0.0[v0]"
+        )
     else:
-        filters.append(f"[0:v]setpts=PTS-STARTPTS,scale={out_w}:{out_h}:force_original_aspect_ratio=increase,crop={out_w}:{out_h}[v0]")
+        filters.append(
+            f"[0:v]setpts=PTS-STARTPTS,scale={out_w}:{out_h}:force_original_aspect_ratio=increase,"
+            f"crop={out_w}:{out_h},unsharp=5:5:0.45:3:3:0.0[v0]"
+        )
 
     cur_label = "v0"
     if has_hook:
-        filters.append(f"[{cur_label}][1:v]overlay=0:0:enable='between(t,0,3.5)'[vh]")
+        fade_out_st = max(0.4, min(3.2, dur - 0.4))
+        filters.append(
+            f"[1:v]format=rgba,fade=t=in:st=0:d=0.25:alpha=1,fade=t=out:st={fade_out_st:.2f}:d=0.35:alpha=1[hk];"
+            f"[{cur_label}][hk]overlay=0:0:eof_action=pass[vh]"
+        )
         cur_label = "vh"
     if has_ass:
         esc_ass = _escape_ffmpeg_filter_path(out_ass)
-        filters.append(f"[{cur_label}]ass='{esc_ass}'[vout]")
+        fonts_dir = "/usr/share/fonts/truetype/hana"
+        if os.path.isdir(fonts_dir):
+            esc_fonts = _escape_ffmpeg_filter_path(fonts_dir)
+            filters.append(f"[{cur_label}]ass='{esc_ass}':fontsdir='{esc_fonts}'[vout]")
+        else:
+            filters.append(f"[{cur_label}]ass='{esc_ass}'[vout]")
         cur_label = "vout"
 
     encoder_name = "h264_nvenc" if has_nvenc else "libx264"

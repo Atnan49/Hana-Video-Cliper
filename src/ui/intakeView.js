@@ -148,7 +148,7 @@ export function renderIntakeView(container, { onSubmit, onOpenColab }) {
           <label class="switch-row">
             <span class="switch-copy">
               <span class="switch-title">Subtitle karaoke otomatis</span>
-              <span class="switch-desc">Caption YouTube cepat atau transkrip Whisper L4</span>
+              <span class="switch-desc">Gaya Opus Pro tebal + outline tajam tanpa kotak hitam</span>
             </span>
             <span class="switch">
               <input type="checkbox" id="intake-show-subs"${inp.showSubtitles ? ' checked' : ''} />
@@ -158,7 +158,7 @@ export function renderIntakeView(container, { onSubmit, onOpenColab }) {
           <label class="switch-row">
             <span class="switch-copy">
               <span class="switch-title">Judul hook di 3,5 detik awal</span>
-              <span class="switch-desc">Menarik perhatian sebelum penonton scroll</span>
+              <span class="switch-desc">Banner judul opsional dengan fade halus di bagian atas</span>
             </span>
             <span class="switch">
               <input type="checkbox" id="intake-show-hook"${inp.showHookTitle ? ' checked' : ''} />

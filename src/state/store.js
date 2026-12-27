@@ -37,7 +37,7 @@ export const state = {
     transcribeMode: 'auto',
     subtitleStyle: 'karaoke_box',
     showSubtitles: true,
-    showHookTitle: true,
+    showHookTitle: false,
     language: 'auto',
     quality: 'hd',
     geminiApiKey: '',

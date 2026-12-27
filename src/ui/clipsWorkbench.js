@@ -406,7 +406,7 @@ export function openManualClipDialog({ onCreateManualClip }) {
       framing: dialog.querySelector('#mc-framing').value,
       subtitle_style: dialog.querySelector('#mc-sub').value,
       show_subtitles: true,
-      show_hook_title: true,
+      show_hook_title: Boolean(state.intake.showHookTitle),
       quality: state.intake.quality || 'hd',
     });
     closeDialogAnimated(dialog);
