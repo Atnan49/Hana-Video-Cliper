@@ -1,0 +1,16 @@
+{
+  "name": "hana-video-clipper",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Studio animasi vertikal 9:16 elegan minimalist yang terhubung ke Google Colab GPU via Cloudflare Tunnel.",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "test:bridge": "python3 tests/test_bridge.py"
+  },
+  "devDependencies": {
+    "vite": "^6.3.0"
+  }
+}
