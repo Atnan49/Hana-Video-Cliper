@@ -890,7 +890,7 @@ def download_clip_sections(
                     "yt-dlp", "--no-playlist", "--no-warnings", "--force-ipv4",
                     "--retries", "3", "--fragment-retries", "3",
                     "--download-sections", f"*{s:.2f}-{e:.2f}",
-                    "--force-keyframes-at-cuts",
+                    "-S", "res:1080,fps,codec:h264:vp9:av1,br",
                     "--merge-output-format", "mp4",
                     *js_args, *extra, "-o", sec_path, url,
                 ]
@@ -970,6 +970,7 @@ def download_video_url(
     base_cmd = [
         "yt-dlp", "--no-playlist", "--newline", "--no-warnings", "--force-ipv4",
         "--retries", "4", "--fragment-retries", "4",
+        "-S", "res:1080,fps,codec:h264:vp9:av1,br",
         "--merge-output-format", "mp4", "--write-info-json", *js_args,
     ]
 
@@ -2200,7 +2201,7 @@ def build_shot_locked_keyframes(
 
     lock_thresh = max(24, int(crop_w * 0.14))
     deadzone = max(20, int(crop_w * 0.09))
-    alpha = 0.22
+    alpha = 0.16
     out: List[Tuple[float, int]] = []
 
     for s_idx, shot in enumerate(valid_shots):
@@ -2455,8 +2456,8 @@ def build_dual_split_filter(
 
     return (
         f"[0:v]setpts=PTS-STARTPTS,split=2[sl][sr];"
-        f"[sl]crop=w={crop_w}:h={crop_h}:x={lx}:y={ly},scale={out_w}:{half_h}:flags=lanczos,unsharp=5:5:0.45:3:3:0.0[top];"
-        f"[sr]crop=w={crop_w}:h={crop_h}:x={rx}:y={ry},scale={out_w}:{half_h}:flags=lanczos,unsharp=5:5:0.45:3:3:0.0[bot];"
+        f"[sl]crop=w={crop_w}:h={crop_h}:x={lx}:y={ly},scale={out_w}:{half_h}:flags=lanczos+accurate_rnd+full_chroma_int,unsharp=5:5:0.65:3:3:0.15[top];"
+        f"[sr]crop=w={crop_w}:h={crop_h}:x={rx}:y={ry},scale={out_w}:{half_h}:flags=lanczos+accurate_rnd+full_chroma_int,unsharp=5:5:0.65:3:3:0.15[bot];"
         f"[top][bot]vstack=inputs=2,drawbox=x=0:y={half_h - 2}:w={out_w}:h=4:color=0x09090B@0.95:t=fill[v0]"
     )
 
@@ -2535,13 +2536,17 @@ def render_clip_assets(
     if has_hook:
         inputs.extend(["-loop", "1", "-t", f"{min(3.8, dur):.2f}", "-i", out_hook])
 
+    src_fps = float(probed.get("fps") or 30.0)
+    out_fps = 60 if src_fps >= 50.0 else 30
+
     filters: List[str] = []
     if resolved_framing == "blur_fit":
         filters.append(
             f"[0:v]setpts=PTS-STARTPTS,split=2[bg][fg];"
             f"[bg]scale={out_w}:{out_h}:force_original_aspect_ratio=increase,"
             f"crop={out_w}:{out_h},gblur=sigma=36,eq=brightness=-0.22:contrast=1.04:saturation=0.85[bgb];"
-            f"[fg]scale={out_w}:{out_h}:force_original_aspect_ratio=decrease[fgs];"
+            f"[fg]scale={out_w}:{out_h}:force_original_aspect_ratio=decrease:flags=lanczos+accurate_rnd+full_chroma_int,"
+            f"unsharp=5:5:0.5:3:3:0.0[fgs];"
             f"[bgb][fgs]overlay=(W-w)/2:(H-h)/2[v0]"
         )
     elif resolved_framing == "dual_split" and src_w > src_h:
@@ -2556,12 +2561,12 @@ def render_clip_assets(
         y_off = max(0, (src_h - crop_h) // 2)
         filters.append(
             f"[0:v]setpts=PTS-STARTPTS,crop=w={crop_w}:h={crop_h}:x='{x_expr}':y={y_off},"
-            f"scale={out_w}:{out_h}:flags=lanczos,unsharp=5:5:0.45:3:3:0.0[v0]"
+            f"scale={out_w}:{out_h}:flags=lanczos+accurate_rnd+full_chroma_int,unsharp=5:5:0.75:3:3:0.25[v0]"
         )
     else:
         filters.append(
-            f"[0:v]setpts=PTS-STARTPTS,scale={out_w}:{out_h}:force_original_aspect_ratio=increase,"
-            f"crop={out_w}:{out_h},unsharp=5:5:0.45:3:3:0.0[v0]"
+            f"[0:v]setpts=PTS-STARTPTS,scale={out_w}:{out_h}:force_original_aspect_ratio=increase:flags=lanczos+accurate_rnd+full_chroma_int,"
+            f"crop={out_w}:{out_h},unsharp=5:5:0.65:3:3:0.15[v0]"
         )
 
     cur_label = "v0"
@@ -2577,17 +2582,39 @@ def render_clip_assets(
         fonts_dir = "/usr/share/fonts/truetype/hana"
         if os.path.isdir(fonts_dir):
             esc_fonts = _escape_ffmpeg_filter_path(fonts_dir)
-            filters.append(f"[{cur_label}]ass='{esc_ass}':fontsdir='{esc_fonts}'[vout]")
+            filters.append(f"[{cur_label}]ass='{esc_ass}':fontsdir='{esc_fonts}'[vsub]")
         else:
-            filters.append(f"[{cur_label}]ass='{esc_ass}'[vout]")
-        cur_label = "vout"
+            filters.append(f"[{cur_label}]ass='{esc_ass}'[vsub]")
+        cur_label = "vsub"
 
+    # Enforce even frame pacing (true CFR matching 30/60fps source) for buttery-smooth playback
+    filters.append(f"[{cur_label}]fps={out_fps}[vout]")
+    cur_label = "vout"
+
+    gop = out_fps * 2
     encoder_name = "h264_nvenc" if has_nvenc else "libx264"
     v_args = (
-        ["-c:v", "h264_nvenc", "-preset", "p4", "-rc", "vbr", "-cq", "22" if is_draft else "20", "-b:v", "0", "-maxrate", "8M", "-bufsize", "16M"]
+        (
+            ["-c:v", "h264_nvenc", "-preset", "p4", "-rc", "vbr", "-cq", "21", "-b:v", "0", "-maxrate", "8M", "-bufsize", "16M", "-g", str(gop)]
+            if is_draft
+            else [
+                "-c:v", "h264_nvenc", "-preset", "p5", "-tune", "hq", "-profile:v", "high",
+                "-rc", "vbr", "-cq", "17", "-b:v", "0", "-maxrate", "16M", "-bufsize", "32M",
+                "-spatial-aq", "1", "-temporal-aq", "1", "-rc-lookahead", "20", "-bf", "2", "-g", str(gop),
+            ]
+        )
         if has_nvenc
-        else ["-c:v", "libx264", "-preset", "veryfast" if is_draft else "fast", "-crf", "22" if is_draft else "20", "-maxrate", "8M", "-bufsize", "16M"]
+        else (
+            ["-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-maxrate", "8M", "-bufsize", "16M", "-g", str(gop)]
+            if is_draft
+            else [
+                "-c:v", "libx264", "-preset", "medium", "-tune", "film", "-profile:v", "high",
+                "-crf", "17", "-maxrate", "16M", "-bufsize", "32M", "-g", str(gop),
+            ]
+        )
     )
+
+    audio_args = ["-af", "aresample=async=1:first_pts=0", "-c:a", "aac", "-b:a", "192k", "-ar", "48000"] if probed.get("has_audio", True) else ["-an"]
 
     def _build_cmd(enc_args: List[str]) -> List[str]:
         return [
@@ -2597,8 +2624,9 @@ def render_clip_assets(
             "-map", f"[{cur_label}]",
             "-map", "0:a?",
             *enc_args,
+            "-r", str(out_fps),
             "-pix_fmt", "yuv420p",
-            "-c:a", "aac", "-b:a", "192k",
+            *audio_args,
             "-movflags", "+faststart",
             out_mp4,
         ]
@@ -2610,7 +2638,12 @@ def render_clip_assets(
     )
     if res.returncode != 0 and has_nvenc and not is_stream_or_filter_err:
         encoder_name = "libx264"
-        res = subprocess.run(_build_cmd(["-c:v", "libx264", "-preset", "fast", "-crf", "20", "-maxrate", "8M", "-bufsize", "16M"]), capture_output=True, text=True)
+        fb_args = (
+            ["-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-maxrate", "8M", "-bufsize", "16M", "-g", str(gop)]
+            if is_draft
+            else ["-c:v", "libx264", "-preset", "medium", "-tune", "film", "-profile:v", "high", "-crf", "17", "-maxrate", "16M", "-bufsize", "32M", "-g", str(gop)]
+        )
+        res = subprocess.run(_build_cmd(fb_args), capture_output=True, text=True)
         err_txt = (res.stderr or "").strip()
     if res.returncode != 0:
         err_lines = [ln.strip() for ln in err_txt.splitlines() if ln.strip()]
