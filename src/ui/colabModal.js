@@ -1,17 +1,26 @@
-import { checkHealth, normalizeColabUrl } from '../api/colabClient.js';
-import { COLAB_NOTEBOOK_URL } from '../data/presets.js';
+import { checkHealth, isColabNotebookUrl, normalizeColabUrl } from '../api/colabClient.js';
+import { COLAB_NOTEBOOK_URL } from '../data/config.js';
 import { emit, persistColabConfig, state } from '../state/store.js';
 import { closeDialogAnimated, openDialogModal } from './dialogs.js';
 import { esc, svgClose, svgExternal } from './icons.js';
 import { showToast } from './toast.js';
 
 export async function connectToColab(url, token, { silent = false } = {}) {
-  const norm = normalizeColabUrl(url);
-  if (!norm) {
-    state.colab.error = 'Masukkan URL Cloudflare Tunnel terlebih dahulu.';
+  const raw = String(url || '').trim();
+  if (isColabNotebookUrl(raw)) {
+    state.colab.error =
+      'Itu link notebook Google Colab, bukan URL Tunnel. Buka notebook tersebut, jalankan Cell 1–4, lalu salin URL https://xxxx.trycloudflare.com dari Cell 4.';
     emit('colab');
     return false;
   }
+
+  const norm = normalizeColabUrl(raw);
+  if (!norm) {
+    state.colab.error = 'Masukkan URL Cloudflare Tunnel dari Cell 4 Colab terlebih dahulu.';
+    emit('colab');
+    return false;
+  }
+
   state.colab.url = norm;
   state.colab.token = String(token || '').trim();
   state.colab.checking = true;
@@ -26,7 +35,8 @@ export async function connectToColab(url, token, { silent = false } = {}) {
     state.colab.error = '';
     persistColabConfig();
     emit('colab');
-    if (!silent) showToast(`Terhubung ke Colab (${info.encoder}).`);
+    const gpuTag = info.gpu_short || (info.gpu_nvenc ? 'GPU' : 'CPU');
+    if (!silent) showToast(`Terhubung ke Colab ${gpuTag} (${info.encoder}).`);
     return true;
   } catch (err) {
     state.colab.connected = false;
@@ -77,7 +87,7 @@ export function openColabDialog() {
         <div class="modal-head">
           <div>
             <h1 class="modal-title" id="colab-dialog-title">Koneksi Google Colab</h1>
-            <p class="modal-subtitle">Hubungkan mesin render GPU melalui Cloudflare Quick Tunnel.</p>
+            <p class="modal-subtitle">Hubungkan mesin AI Video Clipper (L4 GPU) melalui Cloudflare Quick Tunnel.</p>
           </div>
           <button type="button" class="btn-icon" data-close-colab aria-label="Tutup">${svgClose()}</button>
         </div>
@@ -96,7 +106,10 @@ export function openColabDialog() {
             data-error="colab-url-error"
             autofocus
           />
-          <div id="colab-url-error" class="field-error">Masukkan URL HTTPS tunnel yang valid dari Cell 9 Colab.</div>
+          <div id="colab-url-error" class="field-error">Salin URL HTTPS berakhiran .trycloudflare.com dari Cell 4 Colab.</div>
+          <div id="colab-notebook-warn" class="colab-strip is-error" hidden>
+            Ini link notebook Colab, bukan URL Tunnel. Jalankan Cell 4 di Colab lalu salin URL <code>trycloudflare.com</code> yang muncul.
+          </div>
         </div>
 
         <div class="field">
@@ -117,8 +130,8 @@ export function openColabDialog() {
 
         <div class="steps-list">
           <div class="step-line"><span class="step-idx">01</span><span>Buka notebook Colab <strong>Clliper Video</strong> milikmu.</span></div>
-          <div class="step-line"><span class="step-idx">02</span><span>Aktifkan runtime GPU (L4 / T4) lalu jalankan <strong>Run All</strong>.</span></div>
-          <div class="step-line"><span class="step-idx">03</span><span>Salin URL dan Token dari <strong>Cell 9</strong> ke kolom di atas (atau klik Magic Link).</span></div>
+          <div class="step-line"><span class="step-idx">02</span><span>Pilih runtime <strong>L4 GPU</strong> (atau T4) lalu jalankan <strong>Run All</strong>.</span></div>
+          <div class="step-line"><span class="step-idx">03</span><span>Salin URL <strong>trycloudflare.com</strong> dan Token dari <strong>Cell 4</strong> (atau klik Magic Link).</span></div>
         </div>
 
         <div class="modal-footer">
@@ -134,6 +147,15 @@ export function openColabDialog() {
         </div>
       </form>
     `;
+
+    const urlInput = dialog.querySelector('#colab-url-input');
+    const nbWarn = dialog.querySelector('#colab-notebook-warn');
+    const checkNotebookHint = () => {
+      if (!nbWarn || !urlInput) return;
+      nbWarn.hidden = !isColabNotebookUrl(urlInput.value);
+    };
+    checkNotebookHint();
+    urlInput?.addEventListener('input', checkNotebookHint);
 
     dialog.querySelector('[data-close-colab]')?.addEventListener('click', () => closeDialogAnimated(dialog));
     dialog.querySelector('#btn-colab-disconnect')?.addEventListener('click', () => {

@@ -1,67 +1,45 @@
-import {
-  COLAB_NOTEBOOK_URL,
-  GITHUB_REPO_URL,
-  HEIGHT,
-  PRESETS,
-  SCENE_TYPES,
-  THEMES,
-  WIDTH,
-  rgbCss,
-} from '../data/presets.js';
-import { onFontsReady, renderFrameToCanvas } from '../engine/canvasRenderer.js';
-import { estimateSceneDuration, estimateTotalDuration, mutateProject } from '../state/store.js';
-import { esc, svgExternal, svgLogo } from './icons.js';
+import { COLAB_NOTEBOOK_URL, GITHUB_REPO_URL, LANDING_DEMO_CLIPS } from '../data/config.js';
+import { esc, svgExternal, svgLink, svgLogo, svgSparkle, svgUpload } from './icons.js';
 
 export function mountLanding(root, { onOpenStudio, onOpenColab }) {
-  const demoProject = PRESETS.ai_terkini;
-  let activeDemoIdx = 0;
+  let activeIdx = 0;
 
-  const tplHtml = SCENE_TYPES.map(
-    (t, i) => `
-      <div class="lp-tpl-cell">
-        <div class="lp-tpl-num">${String(i + 1).padStart(2, '0')}</div>
-        <div>
-          <div class="lp-tpl-name">${esc(t.label)}</div>
-          <div class="lp-tpl-desc">${esc(t.desc)}</div>
+  const features = [
+    {
+      num: '01',
+      title: 'Deteksi Momen Viral',
+      desc: 'Whisper L4 membaca transkrip + energi audio untuk memotong hook terbaik 3 detik pertama (opsional Gemini API).',
+    },
+    {
+      num: '02',
+      title: 'Auto Face-Tracking 9:16',
+      desc: 'OpenCV melacak wajah pembicara utama dengan snap otomatis di perpindahan kamera agar selalu pas di tengah layar.',
+    },
+    {
+      num: '03',
+      title: 'Mode Background Blur',
+      desc: 'Video presentasi atau screen recording tetap utuh di tengah dengan latar blur halus 9:16 tanpa memotong konten.',
+    },
+    {
+      num: '04',
+      title: 'Subtitle Karaoke Sinkron',
+      desc: 'Tiga gaya caption tajam (Karaoke Box, Pop Bold, Minimal) lengkap dengan judul hook aman di zona atas TikTok/Reels.',
+    },
+  ];
+
+  const rowsHtml = LANDING_DEMO_CLIPS.map(
+    (c, i) => `
+      <button type="button" class="lp-sc-row${i === 0 ? ' is-active' : ''}" data-demo-clip="${i}">
+        <div class="lp-sc-row-in">
+          <div class="lp-sc-row-top">
+            <span><strong class="mono">#${c.rank}</strong> &nbsp;Skor ${c.score}</span>
+            <span class="mono">${esc(c.duration)}</span>
+          </div>
+          <div class="lp-sc-row-title">${esc(c.title)}</div>
         </div>
-      </div>
+      </button>
     `,
   ).join('');
-
-  const themeCardsHtml = Object.entries(THEMES)
-    .map(
-      ([key, th]) => `
-        <button type="button" class="lp-theme-card" data-pick-theme="${key}" title="Buka studio dengan tema ${esc(th.label)}">
-          <div class="lp-theme-poster" style="background:linear-gradient(180deg, ${rgbCss(th.bg_top)}, ${rgbCss(th.bg_bottom)})">
-            <span class="lp-theme-bar" style="background:${rgbCss(th.accent)}"></span>
-            <div class="lp-theme-sample">
-              <span>${esc(th.sample)}</span>
-              <span style="width:28px;height:2px;border-radius:2px;background:${rgbCss(th.accent)}"></span>
-            </div>
-            <span class="lp-theme-sub">subtitle karaoke</span>
-          </div>
-          <span class="lp-theme-name">${esc(key)}</span>
-          <span class="lp-theme-bgm">BGM: ${esc(th.default_bgm)}</span>
-        </button>
-      `,
-    )
-    .join('');
-
-  const demoRowsHtml = demoProject.scenes
-    .map(
-      (sc, i) => `
-        <button type="button" class="lp-sc-row${i === 0 ? ' is-active' : ''}" data-demo-scene="${i}">
-          <div class="lp-sc-row-in">
-            <div class="lp-sc-row-top">
-              <span><strong class="mono">${String(i + 1).padStart(2, '0')}</strong> ${esc(SCENE_TYPES.find((t) => t.type === sc.type)?.label || sc.type)}</span>
-              <span class="mono">${estimateSceneDuration(sc, demoProject)}d</span>
-            </div>
-            <div class="lp-sc-row-title">${esc(sc.title || sc.quote || sc.badge || 'Scene')}</div>
-          </div>
-        </button>
-      `,
-    )
-    .join('');
 
   root.innerHTML = `
     <header class="lp-nav">
@@ -69,9 +47,8 @@ export function mountLanding(root, { onOpenStudio, onOpenColab }) {
         <a href="#top" class="lp-brand">${svgLogo(22)}<span>Hana</span></a>
         <nav class="lp-links" aria-label="Navigasi utama">
           <a href="#fitur">Fitur</a>
-          <a href="#template">Template</a>
           <a href="#cara-kerja">Cara Kerja</a>
-          <a href="#colab">Colab</a>
+          <a href="#colab">Colab L4</a>
         </nav>
         <div class="lp-nav-actions">
           <a href="${GITHUB_REPO_URL}" target="_blank" rel="noopener noreferrer" class="btn btn-ghost">GitHub ${svgExternal(9)}</a>
@@ -81,114 +58,125 @@ export function mountLanding(root, { onOpenStudio, onOpenColab }) {
     </header>
 
     <main id="top">
-      <section class="lp-hero" id="fitur">
+      <section class="lp-hero">
         <div class="lp-hero-copy">
-          <div class="lp-eyebrow">Studio Animasi 9:16 &nbsp;·&nbsp; Google Colab GPU</div>
-          <h1 class="lp-h1">Buat video vertikal<br />dengan tenang dan presisi.</h1>
+          <div class="lp-eyebrow">AI Video Clipper &nbsp;·&nbsp; Google Colab L4 GPU</div>
+          <h1 class="lp-h1">Ubah video panjang<br />jadi klip pendek siap viral.</h1>
           <p class="lp-lead">
-            Rakit scene motion graphics 9:16 langsung di browser, lalu render 1080p dengan narasi AI dan GPU Google Colab milikmu sendiri.
+            Unggah file atau tempel link YouTube. AI memotong momen paling menarik, melacak wajah ke rasio 9:16, dan menempelkan subtitle karaoke otomatis.
           </p>
+
+          <form class="lp-quick-form" id="lp-quick-form">
+            <span class="lp-quick-icon" aria-hidden="true">${svgLink(14)}</span>
+            <input
+              type="url"
+              class="lp-quick-input"
+              id="lp-quick-url"
+              placeholder="Tempel link YouTube, TikTok, atau URL video MP4..."
+              aria-label="Link video sumber"
+            />
+            <button type="submit" class="btn btn-primary">Mulai Klip</button>
+          </form>
+
           <div class="lp-cta-row">
-            <button type="button" class="btn btn-primary btn-lg" data-action="open-studio">Buka Studio</button>
-            <button type="button" class="btn btn-secondary btn-lg" data-action="open-colab">Hubungkan Colab ${svgExternal(10)}</button>
+            <button type="button" class="btn btn-secondary" data-action="open-upload">${svgUpload(14)} Unggah File Video</button>
+            <button type="button" class="btn btn-ghost" data-action="open-colab">Hubungkan Colab ${svgExternal(10)}</button>
           </div>
-          <div class="lp-spec-strip">1080×1920 30fps &nbsp;·&nbsp; 8 Template Modular &nbsp;·&nbsp; Narasi edge-tts &nbsp;·&nbsp; Google Colab L4 / T4 GPU</div>
+          <div class="lp-spec-strip">Whisper L4 &nbsp;·&nbsp; Auto Face-Track / Blur Fit &nbsp;·&nbsp; Subtitle Karaoke &nbsp;·&nbsp; Output 1080×1920 MP4</div>
         </div>
 
-        <div class="lp-showcase" aria-label="Preview interaktif studio">
+        <div class="lp-showcase" aria-label="Ilustrasi hasil klip pendek">
           <div class="lp-sc-topbar">
             <div class="lp-sc-brand">
               ${svgLogo(18)}
               <strong>Hana</strong>
               <span style="color:var(--ink-muted)">/</span>
-              <span>AI Sekarang</span>
+              <span>Contoh Output Klip</span>
             </div>
-            <div class="lp-sc-meta">${demoProject.scenes.length} scene &nbsp;·&nbsp; ${estimateTotalDuration(demoProject)}d</div>
+            <div class="lp-sc-meta">3 klip ditemukan &nbsp;·&nbsp; contoh preview</div>
             <div class="lp-sc-right">
               <span class="status-dot-label"><span class="status-dot is-live"></span>Colab L4</span>
-              <button type="button" class="btn btn-primary btn-sm" data-action="open-studio">Render</button>
+              <button type="button" class="btn btn-primary btn-sm" data-action="open-studio">Buka Studio</button>
             </div>
           </div>
           <div class="lp-sc-body">
             <div class="lp-sc-scenes">
-              <div class="lp-sc-scenes-hdr">Scene <span>${demoProject.scenes.length}</span></div>
-              ${demoRowsHtml}
+              <div class="lp-sc-scenes-hdr">Klip Viral <span>3</span></div>
+              ${rowsHtml}
             </div>
             <div class="lp-sc-stage">
-              <div class="lp-sc-canvas-wrap">
-                <canvas id="lp-demo-canvas" width="${WIDTH}" height="${HEIGHT}"></canvas>
-              </div>
-              <div class="lp-sc-hint">Klik daftar scene di kiri untuk mencoba preview 9:16</div>
+              <div class="lp-clip-mock" id="lp-demo-mock"></div>
+              <div class="lp-sc-hint">Ilustrasi hasil — klik klip di kiri untuk melihat contoh framing &amp; alasan skor</div>
             </div>
             <div class="lp-sc-inspector" id="lp-demo-inspector"></div>
           </div>
         </div>
       </section>
 
-      <section class="lp-section" id="template">
+      <section class="lp-section" id="fitur">
         <div class="lp-container lp-split">
           <div>
-            <div class="lp-kicker">Template</div>
-            <h2 class="lp-h2">Delapan struktur scene siap pakai.</h2>
+            <div class="lp-kicker">Fitur Utama</div>
+            <h2 class="lp-h2">Semua proses berat berjalan di GPU L4 milikmu.</h2>
             <p class="lp-desc">
-              Setiap layout dihitung berbasis piksel untuk rasio 9:16 TikTok, Reels, dan Shorts agar teks selalu proporsional dan aman dari tombol UI.
+              Tanpa langganan SaaS dan tanpa batas durasi harian. Video dipotong, dilacak wajahnya, dan dirender langsung di Google Colab pribadimu.
             </p>
           </div>
-          <div class="lp-tpl-grid">${tplHtml}</div>
+          <div class="lp-tpl-grid lp-tpl-grid-2x2">
+            ${features
+              .map(
+                (f) => `
+                <div class="lp-tpl-cell">
+                  <div class="lp-tpl-num">${f.num}</div>
+                  <div>
+                    <div class="lp-tpl-name">${esc(f.title)}</div>
+                    <div class="lp-tpl-desc">${esc(f.desc)}</div>
+                  </div>
+                </div>
+              `,
+              )
+              .join('')}
+          </div>
         </div>
       </section>
 
       <section class="lp-section" id="cara-kerja">
         <div class="lp-container">
           <div class="lp-kicker">Alur Kerja</div>
-          <h2 class="lp-h2">Edit instan di browser. Render cepat di Colab.</h2>
+          <h2 class="lp-h2">Tiga langkah dari video panjang ke Shorts siap unggah.</h2>
           <div class="lp-steps">
             <div class="lp-step">
               <span class="lp-tpl-num">01</span>
-              <h3>Susun &amp; preview instan</h3>
-              <p>Edit teks, urutkan scene, ganti tema, dan cek safe-zone 9:16 langsung di browser tanpa menunggu server.</p>
+              <h3>Upload atau tempel link</h3>
+              <p>Buka Studio lalu masukkan file MP4/MOV/MKV atau link video YouTube. Atur jumlah klip, durasi, dan gaya caption.</p>
             </div>
             <div class="lp-step">
               <span class="lp-tpl-num">02</span>
-              <h3>Hubungkan Colab GPU</h3>
-              <p>Jalankan satu sel bridge di notebook Colab milikmu untuk membuka Cloudflare Tunnel HTTPS gratis tanpa akun.</p>
+              <h3>AI memotong di Colab L4</h3>
+              <p>faster-whisper mentranskrip dengan timestamp per kata, memilih hook terkuat, dan menata frame 9:16 secara otomatis.</p>
             </div>
             <div class="lp-step">
               <span class="lp-tpl-num">03</span>
-              <h3>Export MP4, SRT &amp; Cover</h3>
-              <p>Render 1080×1920 30fps dengan h264_nvenc, narasi edge-tts, BGM auto-ducking, dan subtitle karaoke sinkron.</p>
+              <h3>Review &amp; download MP4</h3>
+              <p>Tinjau klip berdasarkan skor viral, ubah framing atau potong ulang jika perlu, lalu unduh MP4 1080p dan subtitle .SRT.</p>
             </div>
           </div>
           <div class="lp-arch" id="colab">
-            <strong>Browser Studio</strong>
+            <strong>Upload / Link</strong>
             <span class="lp-arch-arrow">→</span>
-            <span>Cloudflare Tunnel (HTTPS)</span>
+            <span>Cloudflare Tunnel</span>
             <span class="lp-arch-arrow">→</span>
-            <span style="display:inline-flex;align-items:center;gap:8px;color:var(--ink)"><span class="status-dot is-live"></span>Colab L4 · h264_nvenc</span>
+            <span style="display:inline-flex;align-items:center;gap:8px;color:var(--ink)"><span class="status-dot is-live"></span>Colab L4 · Whisper &amp; NVENC</span>
             <span class="lp-arch-arrow">→</span>
-            <strong>MP4 · .SRT · PNG</strong>
+            <strong>Klip 9:16 · .SRT</strong>
           </div>
-        </div>
-      </section>
-
-      <section class="lp-section">
-        <div class="lp-container lp-split">
-          <div>
-            <div class="lp-kicker">Tema &amp; Audio</div>
-            <h2 class="lp-h2">Lima palet video, satu audio studio.</h2>
-            <p class="lp-desc">
-              Dilengkapi musik latar prosedural bebas hak cipta dengan auto-ducking saat narator bicara, efek whoosh &amp; pop, atau unggah MP3/WAV kustom.
-            </p>
-            <div class="lp-spec-strip" style="margin-top:16px">edge-tts &nbsp;·&nbsp; ArdiNeural / GadisNeural &nbsp;·&nbsp; Auto-ducking</div>
-          </div>
-          <div class="lp-gallery">${themeCardsHtml}</div>
         </div>
       </section>
 
       <section class="lp-section">
         <div class="lp-closing">
-          <h2>Mulai buat video pertamamu.</h2>
-          <p>Tanpa akun, tanpa langganan. Proyek tersimpan di browser dan dirender langsung di Colab pribadimu.</p>
+          <h2>Mulai potong video pertamamu.</h2>
+          <p>Gratis di sisi web, langsung terhubung ke Google Colab L4 pribadimu dengan satu Magic Link.</p>
           <div class="lp-cta-row">
             <button type="button" class="btn btn-primary btn-lg" data-action="open-studio">Buka Studio</button>
             <a href="${COLAB_NOTEBOOK_URL}" target="_blank" rel="noopener noreferrer" class="btn btn-secondary btn-lg">Buka Notebook Colab ${svgExternal(10)}</a>
@@ -200,7 +188,7 @@ export function mountLanding(root, { onOpenStudio, onOpenColab }) {
     <footer class="lp-footer">
       <div class="lp-footer-inner">
         <div class="lp-brand">${svgLogo(18)}<span style="font-size:12.5px;font-weight:600;color:var(--ink-sec)">Hana Video Clipper</span></div>
-        <div class="lp-footer-mid">Atnan49/Hana-Video-Cliper &nbsp;·&nbsp; Google Colab GPU Engine</div>
+        <div class="lp-footer-mid">Atnan49/Hana-Video-Cliper &nbsp;·&nbsp; AI Video Clipper on Colab L4</div>
         <div class="lp-footer-links">
           <button type="button" data-action="open-studio">Studio</button>
           <a href="${COLAB_NOTEBOOK_URL}" target="_blank" rel="noopener noreferrer">Colab</a>
@@ -210,72 +198,75 @@ export function mountLanding(root, { onOpenStudio, onOpenColab }) {
     </footer>
   `;
 
-  const demoCanvas = root.querySelector('#lp-demo-canvas');
-  const demoInspector = root.querySelector('#lp-demo-inspector');
+  const mockEl = root.querySelector('#lp-demo-mock');
+  const inspEl = root.querySelector('#lp-demo-inspector');
 
-  function drawDemo() {
-    const sc = demoProject.scenes[activeDemoIdx];
-    const dur = estimateSceneDuration(sc, demoProject);
-    renderFrameToCanvas(demoCanvas, demoProject, activeDemoIdx, {
-      tLocal: Math.min(3.0, dur * 0.65),
-      sceneDur: dur,
-      showSafeZone: false,
-      showSubtitle: true,
-    });
-    const label = SCENE_TYPES.find((t) => t.type === sc.type)?.label || sc.type;
-    demoInspector.innerHTML = `
+  function renderDemo() {
+    const c = LANDING_DEMO_CLIPS[activeIdx];
+    const isBlur = c.framing === 'blur_fit';
+    const captionHtml = c.captionWords
+      .map((w, i) => (i === c.activeWordIdx ? `<span class="lp-mock-word is-on">${esc(w)}</span>` : `<span class="lp-mock-word">${esc(w)}</span>`))
+      .join(' ');
+
+    mockEl.innerHTML = `
+      <div class="lp-mock-screen ${isBlur ? 'is-blur' : 'is-track'}">
+        <div class="lp-mock-hook">${esc(c.title)}</div>
+        ${
+          isBlur
+            ? `<div class="lp-mock-wide-box"><span>16:9 utuh + latar blur</span></div>`
+            : `<div class="lp-mock-person" aria-hidden="true">
+                <div class="lp-mock-head"></div>
+                <div class="lp-mock-shoulders"></div>
+                <span class="lp-mock-track-box"></span>
+              </div>`
+        }
+        <div class="lp-mock-caption">${captionHtml}</div>
+      </div>
+    `;
+
+    inspEl.innerHTML = `
       <div class="lp-sc-tab">
-        <span class="is-on">Scene</span>
-        <span>Gaya &amp; Audio</span>
+        <span class="is-on">Detail Klip</span>
+        <span>Framing</span>
+      </div>
+      <div class="lp-mock-score-row">
+        <span class="clip-score-pill">${svgSparkle(11)} Skor ${c.score}</span>
+        <span class="mono" style="font-size:11px;color:var(--ink-muted)">${esc(c.range)}</span>
       </div>
       <div class="field">
-        <span class="field-label">Template</span>
-        <div class="lp-sc-readonly">${esc(label)}</div>
+        <span class="field-label">Judul Hook</span>
+        <div class="lp-sc-readonly">${esc(c.title)}</div>
       </div>
       <div class="field">
-        <span class="field-label">Badge</span>
-        <div class="lp-sc-readonly">${esc(sc.badge || '—')}</div>
+        <span class="field-label">Alasan Dipilih AI</span>
+        <div class="lp-sc-readonly">${esc(c.reason)}</div>
       </div>
       <div class="field">
-        <span class="field-label">Judul</span>
-        <div class="lp-sc-readonly">${esc(sc.title || sc.quote || '—')}</div>
-      </div>
-      <div class="field">
-        <div class="field-head">
-          <span class="field-label">Narasi</span>
-          <span class="field-meta">${esc(estimateSceneDuration(sc, demoProject))}d</span>
-        </div>
-        <div class="lp-sc-readonly">${esc(sc.narration || '—')}</div>
+        <span class="field-label">Framing &amp; Tag</span>
+        <div class="lp-sc-readonly mono" style="font-size:11px">${esc(c.framingLabel)} · ${esc(c.hashtags.join(' '))}</div>
       </div>
     `;
   }
 
-  drawDemo();
-  onFontsReady(drawDemo);
+  renderDemo();
+
+  root.querySelector('#lp-quick-form')?.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const url = root.querySelector('#lp-quick-url').value.trim();
+    onOpenStudio({ sourceType: 'url', videoUrl: url });
+  });
 
   root.addEventListener('click', (e) => {
-    const row = e.target.closest('[data-demo-scene]');
+    const row = e.target.closest('[data-demo-clip]');
     if (row) {
-      activeDemoIdx = Number(row.dataset.demoScene);
-      root.querySelectorAll('[data-demo-scene]').forEach((b, i) => {
-        b.classList.toggle('is-active', i === activeDemoIdx);
-      });
-      drawDemo();
+      activeIdx = Number(row.dataset.demoClip);
+      root.querySelectorAll('[data-demo-clip]').forEach((b, i) => b.classList.toggle('is-active', i === activeIdx));
+      renderDemo();
       return;
     }
-
-    const themeBtn = e.target.closest('[data-pick-theme]');
-    if (themeBtn) {
-      const thKey = themeBtn.dataset.pickTheme;
-      mutateProject((p) => {
-        p.theme = thKey;
-      }, { recordHistory: false, reason: 'project' });
-      onOpenStudio();
-      return;
-    }
-
     const act = e.target.closest('[data-action]')?.dataset.action;
     if (act === 'open-studio') onOpenStudio();
+    if (act === 'open-upload') onOpenStudio({ sourceType: 'upload' });
     if (act === 'open-colab') onOpenColab();
   });
 }

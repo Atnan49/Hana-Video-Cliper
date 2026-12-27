@@ -1,8 +1,8 @@
-"""Test suite & local mock bridge server for Hana Video Clipper Colab API Bridge.
+"""Unit + integration test suite and local mock bridge for Hana AI Video Clipper.
 
 Usage:
   python3 tests/test_bridge.py                      # Run automated tests
-  python3 tests/test_bridge.py --serve --port 8000  # Run live mock bridge server
+  python3 tests/test_bridge.py --serve --port 8000  # Run live mock Colab L4 server
 """
 
 import argparse
@@ -25,134 +25,178 @@ import uvicorn
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT_DIR, "colab"))
 import bridge_cell  # noqa: E402
+import clipper_engine  # noqa: E402
 
-# Minimal valid-header MP4 bytes so browser/player checks recognize video/mp4
 DUMMY_MP4 = (
     b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom"
     b"\x00\x00\x00\x08free"
     b"\x00\x00\x00\x18mdat" + b"\x00" * 16
 )
 
+SAMPLE_SEGMENTS = [
+    {
+        "start": 0.0,
+        "end": 10.0,
+        "text": "Halo semuanya, selamat datang di obrolan santai hari ini bareng tim produksi.",
+    },
+    {
+        "start": 10.5,
+        "end": 22.0,
+        "text": "Ternyata banyak kreator pemula melakukan 3 kesalahan besar yang bikin penonton langsung pergi?",
+    },
+    {
+        "start": 22.2,
+        "end": 38.0,
+        "text": "Rahasia utamanya bukan di kamera mahal, tapi kalimat pembuka tiga detik pertama yang tajam dan jujur.",
+    },
+    {
+        "start": 40.0,
+        "end": 54.0,
+        "text": "Jangan pernah mulai video dengan perkenalan panjang. Langsung tunjukkan konflik atau fakta mengejutkan.",
+    },
+    {
+        "start": 54.5,
+        "end": 72.0,
+        "text": "Padahal kalau kamu ubah hook awal saja, retensi bisa naik drastis dan orang menonton sampai selesai.",
+    },
+    {
+        "start": 74.0,
+        "end": 90.0,
+        "text": "Tips terakhir adalah pakai subtitle karaoke yang kontras supaya tetap nyaman ditonton tanpa suara.",
+    },
+    {
+        "start": 90.5,
+        "end": 106.0,
+        "text": "Cara ini terbukti efektif untuk podcast edukasi maupun konten tutorial singkat sehari-hari.",
+    },
+]
+
+
+def _make_sample_words(segments):
+    words = []
+    for seg in segments:
+        toks = seg["text"].split()
+        dur = max(0.5, seg["end"] - seg["start"])
+        step = dur / max(1, len(toks))
+        for i, tok in enumerate(toks):
+            words.append({
+                "word": tok,
+                "start": round(seg["start"] + i * step, 3),
+                "end": round(seg["start"] + (i + 1) * step, 3),
+            })
+    return words
+
 
 def make_mock_engine(step_delay: float = 0.08):
-    themes = {
-        "cyber_ai": {"bg_top": (7, 11, 26), "bg_bottom": (16, 26, 58), "accent": (56, 189, 248)},
-        "history_gold": {"bg_top": (22, 16, 12), "bg_bottom": (46, 31, 20), "accent": (245, 190, 75)},
-        "emerald_facts": {"bg_top": (6, 20, 18), "bg_bottom": (12, 44, 40), "accent": (52, 211, 153)},
-        "crimson_drama": {"bg_top": (22, 8, 14), "bg_bottom": (48, 16, 26), "accent": (251, 113, 133)},
-        "midnight_violet": {"bg_top": (13, 9, 28), "bg_bottom": (30, 18, 60), "accent": (192, 132, 252)},
-    }
-    scene_renderers = {k: None for k in ("hook", "stat", "bullets", "timeline", "compare", "quote", "media", "cta")}
+    def probe_video(path):
+        return {"duration": 108.0, "width": 1920, "height": 1080, "fps": 30.0, "has_audio": True}
 
-    def validate_project(project, verbose=False):
-        if not isinstance(project, dict):
-            raise ValueError("PROJECT harus berupa dictionary.")
-        theme = project.get("theme", "cyber_ai")
-        if theme not in themes:
-            raise ValueError(f"Tema '{theme}' tidak dikenal.")
-        scenes = project.get("scenes", [])
-        if not scenes:
-            raise ValueError("Daftar scene tidak boleh kosong.")
-        warnings = []
-        for idx, sc in enumerate(scenes, start=1):
-            st = sc.get("type", "hook")
-            if st not in scene_renderers:
-                raise ValueError(f"Scene {idx}: tipe '{st}' tidak dikenal.")
-            if len(str(sc.get("narration", "")).split()) > 45:
-                warnings.append(f"Scene {idx} [{st}]: narasi cukup panjang (>45 kata).")
-        return warnings
-
-    def render_storyboard_bytes(project, show_safe_zone=False):
-        validate_project(project)
-        scenes = project["scenes"]
-        t = themes[project.get("theme", "cyber_ai")]
-        tw, th, pad = 270, 480, 16
-        cols = min(3, len(scenes))
-        rows = (len(scenes) + cols - 1) // cols
-        sheet = Image.new("RGB", (cols * tw + (cols + 1) * pad, rows * th + (rows + 1) * pad), (9, 9, 11))
-        draw = ImageDraw.Draw(sheet)
-        for i, sc in enumerate(scenes):
-            r, c = divmod(i, cols)
-            x0, y0 = pad + c * (tw + pad), pad + r * (th + pad)
-            draw.rounded_rectangle([x0, y0, x0 + tw, y0 + th], radius=12, fill=t["bg_bottom"], outline=t["accent"], width=2)
-            draw.text((x0 + 18, y0 + 24), f"#{i+1} {sc.get('type', 'hook').upper()}", fill=t["accent"])
-            draw.text((x0 + 18, y0 + 60), str(sc.get("title", ""))[:32], fill=(248, 250, 252))
-            if show_safe_zone:
-                draw.rectangle([x0, y0, x0 + tw, y0 + 36], outline=(239, 68, 68), width=2)
-                draw.rectangle([x0, y0 + th - 68, x0 + tw, y0 + th], outline=(239, 68, 68), width=2)
-        buf = io.BytesIO()
-        sheet.save(buf, format="PNG")
-        return buf.getvalue()
-
-    def render_video_with_progress(project, output_path, quality, on_progress, cancel_event):
-        stem = os.path.splitext(output_path)[0]
-        srt_path = stem + ".srt"
-        thumb_path = stem + "_thumb.png"
-        t = themes[project.get("theme", "cyber_ai")]
-
-        stages = [
-            ("narration", 18.0, "Menyiapkan narasi AI (edge-tts)..."),
-            ("audio", 35.0, "Meracik audio studio & BGM auto-ducking..."),
-            ("thumbnail", 45.0, "Membuat cover thumbnail PNG..."),
-            ("frames", 70.0, f"Merender frame ({'720p' if quality == 'draft' else '1080p'} · h264_nvenc)..."),
-            ("frames", 94.0, "Menggabungkan video & audio MP4..."),
-        ]
-        for st, pct, msg in stages:
-            if cancel_event.is_set():
-                raise RuntimeError("CANCELLED")
-            on_progress(st, pct, msg)
+    def download_video_url(url, out_dir, on_progress=None):
+        os.makedirs(out_dir, exist_ok=True)
+        path = os.path.join(out_dir, "source.mp4")
+        with open(path, "wb") as f:
+            f.write(DUMMY_MP4)
+        if on_progress:
+            on_progress(14.0, "Mengunduh video (50%)...")
             time.sleep(step_delay)
+            on_progress(24.0, "Mengunduh video (100%)...")
+        return {
+            "path": path,
+            "title": "Podcast Kreator — Cara Bikin Klip Viral",
+            "duration": 108.0,
+            "width": 1920,
+            "height": 1080,
+            "fps": 30.0,
+            "has_audio": True,
+        }
 
-        with open(output_path, "wb") as f:
+    def extract_audio_wav(video_path, wav_path):
+        os.makedirs(os.path.dirname(wav_path) or ".", exist_ok=True)
+        with open(wav_path, "wb") as f:
+            f.write(b"WAVE")
+        return wav_path
+
+    def compute_audio_energy(wav_path):
+        return [0.35 if i < 10 else (0.88 if 12 <= i <= 55 else 0.62) for i in range(110)]
+
+    def transcribe_video(wav_path, language="auto", model_size="medium", device="auto", on_progress=None):
+        if on_progress:
+            on_progress(36.0, "Mentranskrip audio (45%)...")
+            time.sleep(step_delay)
+            on_progress(49.0, "Mentranskrip audio (100%)...")
+        return {
+            "language": "id" if language == "auto" else language,
+            "segments": SAMPLE_SEGMENTS,
+            "words": _make_sample_words(SAMPLE_SEGMENTS),
+        }
+
+    def render_clip_assets(video_path, clip_cfg, words, out_dir, has_nvenc=False, cancel_event=None):
+        os.makedirs(out_dir, exist_ok=True)
+        if cancel_event and cancel_event.is_set():
+            raise RuntimeError("CANCELLED")
+        time.sleep(step_delay)
+
+        start = float(clip_cfg.get("start", 0.0))
+        end = float(clip_cfg.get("end", 30.0))
+        framing = str(clip_cfg.get("framing", "face_track"))
+        title = str(clip_cfg.get("title", "Klip Viral"))
+        sub_style = str(clip_cfg.get("subtitle_style", "karaoke_box"))
+
+        out_mp4 = os.path.join(out_dir, "clip.mp4")
+        out_srt = os.path.join(out_dir, "clip.srt")
+        out_thumb = os.path.join(out_dir, "clip_thumb.png")
+
+        with open(out_mp4, "wb") as f:
             f.write(DUMMY_MP4)
 
-        srt_lines = []
-        cursor = 0.0
-        for i, sc in enumerate(project["scenes"], start=1):
-            dur = max(2.2, len(str(sc.get("narration", "")).split()) / 2.6 + 0.5)
-            txt = str(sc.get("narration") or sc.get("title") or f"Scene {i}")[:48]
-            t0 = f"00:00:{int(cursor):02d},000"
-            t1 = f"00:00:{int(cursor + dur):02d},000"
-            srt_lines.append(f"{i}\n{t0} --> {t1}\n{txt}\n")
-            cursor += dur
-        with open(srt_path, "w", encoding="utf-8") as f:
-            f.write("\n".join(srt_lines))
+        chunks = clipper_engine.build_caption_chunks(words, start, end)
+        with open(out_srt, "w", encoding="utf-8") as f:
+            f.write(clipper_engine.build_srt_content(chunks))
 
-        thumb = Image.new("RGB", (540, 960), t["bg_top"])
-        d = ImageDraw.Draw(thumb)
-        d.rounded_rectangle([32, 32, 508, 928], radius=24, fill=t["bg_bottom"], outline=t["accent"], width=3)
-        title = str(project["scenes"][0].get("title", "Hana Video Clipper"))
-        d.text((64, 380), title[:34], fill=(250, 250, 250))
-        d.text((64, 430), title[34:68], fill=t["accent"])
-        d.text((64, 840), str(project.get("watermark", "@hanastudio")), fill=(186, 206, 236))
-        thumb.save(thumb_path, format="PNG")
+        # Crisp 9:16 preview thumbnail visually reflecting framing mode & hook title
+        img = Image.new("RGB", (540, 960), (16, 16, 20) if framing == "blur_fit" else (11, 11, 14))
+        d = ImageDraw.Draw(img)
+        if framing == "blur_fit":
+            d.rectangle([24, 310, 516, 650], fill=(32, 32, 38), outline=(110, 110, 120), width=2)
+            d.text((178, 472), "16:9 BLUR FIT", fill=(212, 212, 216))
+        else:
+            d.ellipse([190, 290, 350, 450], fill=(44, 44, 52))
+            d.rounded_rectangle([120, 465, 420, 690], radius=70, fill=(32, 32, 38))
+            d.rounded_rectangle([140, 250, 400, 720], radius=16, outline=(180, 180, 190), width=2)
+            d.text((196, 260), "FACE-TRACK", fill=(212, 212, 216))
+
+        if clip_cfg.get("show_hook_title", True):
+            d.rounded_rectangle([40, 96, 500, 196], radius=16, fill=(9, 9, 11), outline=(250, 250, 250), width=2)
+            d.text((64, 134), title[:38], fill=(250, 250, 250))
+
+        if clip_cfg.get("show_subtitles", True):
+            d.rounded_rectangle([54, 760, 486, 836], radius=12, fill=(9, 9, 11), outline=(160, 160, 170), width=1)
+            d.text((100, 788), f"SUBTITLE: {sub_style.upper()}", fill=(250, 250, 250))
+
+        img.save(out_thumb, format="PNG")
 
         return {
-            "video_path": output_path,
-            "srt_path": srt_path,
-            "thumbnail_path": thumb_path,
-            "duration": round(cursor, 2),
-            "size_mb": round(len(DUMMY_MP4) / (1024 * 1024) + 0.12, 2),
-            "encoder": "h264_nvenc",
-            "elapsed": round(step_delay * len(stages), 1),
+            "video_path": out_mp4,
+            "srt_path": out_srt,
+            "thumbnail_path": out_thumb,
+            "size_mb": 4.25 if clip_cfg.get("quality") == "hd" else 1.85,
+            "encoder": "h264_nvenc" if has_nvenc else "libx264",
+            "duration": round(end - start, 2),
         }
 
     return {
-        "THEMES": themes,
-        "SCENE_RENDERERS": scene_renderers,
-        "INDONESIAN_VOICES": {
-            "pria": "id-ID-ArdiNeural",
-            "wanita": "id-ID-GadisNeural",
-            "en_pria": "en-US-AndrewNeural",
-            "en_wanita": "en-US-AvaNeural",
-        },
         "HAS_NVENC": True,
         "GPU_NAME": "NVIDIA L4",
         "CPU_CORES": 12,
-        "find_font": lambda w="bold": "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-        "validate_project": validate_project,
-        "render_storyboard_bytes": render_storyboard_bytes,
-        "render_video_with_progress": render_video_with_progress,
+        "WHISPER_MODEL": "medium",
+        "GEMINI_API_KEY": "",
+        "probe_video": probe_video,
+        "download_video_url": download_video_url,
+        "extract_audio_wav": extract_audio_wav,
+        "compute_audio_energy": compute_audio_energy,
+        "transcribe_video": transcribe_video,
+        "find_viral_clips": clipper_engine.find_viral_clips,
+        "render_clip_assets": render_clip_assets,
     }
 
 
@@ -172,27 +216,51 @@ def _http_req(url: str, method: str = "GET", data=None, headers=None):
         return e.code, dict(e.headers), e.read()
 
 
-def _multipart_upload(url: str, field_name: str, filename: str, content: bytes, kind: str, headers=None):
-    boundary = f"----HanaBoundary{uuid.uuid4().hex}"
-    parts = [
-        f"--{boundary}\r\nContent-Disposition: form-data; name=\"kind\"\r\n\r\n{kind}\r\n".encode("utf-8"),
-        (
-            f"--{boundary}\r\nContent-Disposition: form-data; name=\"{field_name}\"; filename=\"{filename}\"\r\n"
-            f"Content-Type: image/png\r\n\r\n"
-        ).encode("utf-8")
-        + content
-        + b"\r\n",
-        f"--{boundary}--\r\n".encode("utf-8"),
-    ]
+def _multipart_upload(url: str, filename: str, content: bytes, headers=None):
+    boundary = f"----HanaClipBoundary{uuid.uuid4().hex}"
+    body = (
+        f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{filename}\"\r\n"
+        f"Content-Type: video/mp4\r\n\r\n"
+    ).encode("utf-8") + content + f"\r\n--{boundary}--\r\n".encode("utf-8")
     hdrs = dict(headers or {})
     hdrs["Content-Type"] = f"multipart/form-data; boundary={boundary}"
-    return _http_req(url, method="POST", data=b"".join(parts), headers=hdrs)
+    return _http_req(url, method="POST", data=body, headers=hdrs)
 
 
 def run_tests() -> None:
+    # --- Part A: Pure unit tests for clipper_engine ---
+    energy = [0.3 if i < 10 else (0.9 if 12 <= i <= 55 else 0.55) for i in range(110)]
+    clips = clipper_engine.find_viral_clips(
+        SAMPLE_SEGMENTS, duration=108.0, energy_curve=energy, clip_count=3, min_dur=20, max_dur=45
+    )
+    assert len(clips) == 3, f"Expected 3 clips, got {len(clips)}"
+    assert clips[0]["viral_score"] >= clips[1]["viral_score"] >= clips[2]["viral_score"]
+    assert all(c["end"] - c["start"] >= 15 for c in clips)
+    assert all(c["reason"] and c["hashtags"] for c in clips)
+    print(f"[OK] find_viral_clips local scorer ({len(clips)} ranked clips, top score={clips[0]['viral_score']})")
+
+    words = _make_sample_words(SAMPLE_SEGMENTS)
+    chunks = clipper_engine.build_caption_chunks(words, 10.5, 25.0)
+    assert len(chunks) >= 3
+    srt = clipper_engine.build_srt_content(chunks)
+    assert "-->" in srt and "00:00:" in srt
+    for st_key in ("karaoke_box", "pop_bold", "minimal_clean"):
+        ass = clipper_engine.build_ass_subtitles(chunks, style=st_key)
+        assert "[V4+ Styles]" in ass and "Dialogue:" in ass
+    print("[OK] build_caption_chunks, build_srt_content & build_ass_subtitles (3 styles)")
+
+    expr = clipper_engine.build_crop_x_expr([(0.0, 100), (2.0, 420), (4.0, 260)], max_x=800)
+    assert "if(lt(t," in expr and "clip(" in expr
+    assert bridge_cell._short_gpu_name("NVIDIA L4", True) == "L4"
+    assert bridge_cell._short_gpu_name("Tesla T4", True) == "T4"
+    assert bridge_cell._short_gpu_name("NVIDIA A100-SXM4-40GB", True) == "A100"
+    assert bridge_cell._short_gpu_name("", False) == "CPU"
+    print("[OK] build_crop_x_expr & _short_gpu_name")
+
+    # --- Part B: HTTP bridge integration tests ---
     token = "HANA-TEST"
     with tempfile.TemporaryDirectory() as tmpdir:
-        app = bridge_cell.create_hana_api_app(make_mock_engine(0.08), api_token=token, output_dir=tmpdir)
+        app = bridge_cell.create_hana_api_app(make_mock_engine(0.05), api_token=token, output_dir=tmpdir)
         sock = socket.socket()
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
@@ -209,24 +277,12 @@ def run_tests() -> None:
 
         base = f"http://127.0.0.1:{port}"
         auth = {"X-Hana-Token": token, "Origin": "https://atnan49.github.io"}
-        sample_project = {
-            "theme": "cyber_ai",
-            "voice": "pria",
-            "series_tag": "TES STUDIO",
-            "watermark": "@hana",
-            "scenes": [
-                {"type": "hook", "badge": "TES", "title": "Judul Uji Coba", "narration": "Halo dunia ini uji coba singkat."},
-                {"type": "stat", "value": 85, "suffix": "%", "title": "Akurasi", "narration": "Ini adegan statistik untuk verifikasi."},
-            ],
-        }
 
         try:
-            # 1. Auth rejection without token
+            # 1. Auth & PNA preflight + health
             code, _, _ = _http_req(f"{base}/api/health")
-            assert code == 401, f"Expected 401 without token, got {code}"
-
-            # 2. Health with token + CORS (including PNA preflight for Chromium/Starlette 1.x)
-            code, hdrs, body = _http_req(
+            assert code == 401
+            code, hdrs, _ = _http_req(
                 f"{base}/api/health",
                 "OPTIONS",
                 headers={
@@ -236,97 +292,123 @@ def run_tests() -> None:
                     "Access-Control-Request-Private-Network": "true",
                 },
             )
-            assert code == 200, f"Expected 200 OPTIONS preflight, got {code}: {body}"
-            hdrs_l = {k.lower(): v for k, v in hdrs.items()}
-            assert hdrs_l.get("access-control-allow-origin") == "*"
+            assert code == 200
+            assert {k.lower(): v for k, v in hdrs.items()}.get("access-control-allow-origin") == "*"
 
-            code, hdrs, body = _http_req(f"{base}/api/health", headers=auth)
-            assert code == 200, f"Expected 200 health, got {code}: {body}"
-            hjson = json.loads(body.decode("utf-8"))
-            assert hjson["ok"] is True and hjson["encoder"] == "h264_nvenc"
-            assert hjson["gpu_name"] == "NVIDIA L4"
-            assert hjson["gpu_short"] == "L4"
-            assert hjson["cpu_cores"] == 12
-            assert bridge_cell._short_gpu_name("NVIDIA L4", True) == "L4"
-            assert bridge_cell._short_gpu_name("Tesla T4", True) == "T4"
-            assert bridge_cell._short_gpu_name("NVIDIA A100-SXM4-40GB", True) == "A100"
-            assert bridge_cell._short_gpu_name("", False) == "CPU"
-            assert hdrs.get("access-control-allow-origin") == "*" or hdrs.get("Access-Control-Allow-Origin") == "*"
-            print("[OK] /api/health auth (401/200), CORS, PNA preflight & L4 GPU detection")
+            code, _, body = _http_req(f"{base}/api/health", headers=auth)
+            assert code == 200
+            hj = json.loads(body)
+            assert hj["mode"] == "video_clipper" and hj["gpu_short"] == "L4" and hj["cpu_cores"] == 12
+            print("[OK] /api/health (auth, CORS, PNA preflight, L4 GPU)")
 
-            # 3. Validate valid & invalid projects
-            code, _, body = _http_req(f"{base}/api/validate", "POST", {"project": sample_project}, auth)
-            assert code == 200 and json.loads(body)["valid"] is True
-            code, _, _ = _http_req(f"{base}/api/validate", "POST", {"project": {"theme": "cyber_ai", "scenes": []}}, auth)
-            assert code == 400
-            print("[OK] /api/validate valid & empty rejection")
-
-            # 4. Storyboard preview returns PNG
-            code, hdrs, body = _http_req(
-                f"{base}/api/preview-storyboard",
-                "POST",
-                {"project": sample_project, "show_safe_zone": True},
-                auth,
-            )
-            assert code == 200 and body[:8] == b"\x89PNG\r\n\x1a\n", f"Invalid PNG storyboard: code={code}"
-            print(f"[OK] /api/preview-storyboard ({len(body)} bytes PNG)")
-
-            # 5. Upload media
-            tiny_img = Image.new("RGB", (64, 64), (56, 189, 248))
-            ibuf = io.BytesIO()
-            tiny_img.save(ibuf, format="PNG")
-            code, _, body = _multipart_upload(f"{base}/api/upload-media", "file", "sample.png", ibuf.getvalue(), "image", auth)
+            # 2. Upload video
+            code, _, body = _multipart_upload(f"{base}/api/upload-video", "podcast.mp4", DUMMY_MP4, auth)
             assert code == 200, f"Upload failed: {code} {body}"
-            ujson = json.loads(body)
-            assert ujson["ok"] is True and os.path.exists(ujson["path"])
-            print(f"[OK] /api/upload-media -> {ujson['filename']}")
+            up = json.loads(body)
+            assert up["ok"] and up["source_id"].startswith("src_")
+            print(f"[OK] /api/upload-video -> {up['source_id']}")
 
-            # 6. Render job enqueue + poll + download artifacts via ?token=
+            # 3. Start URL clip job & poll to done
             code, _, body = _http_req(
-                f"{base}/api/render",
+                f"{base}/api/clip-jobs",
                 "POST",
-                {"project": sample_project, "quality": "draft", "filename": "tes_hana"},
+                {
+                    "source_type": "url",
+                    "video_url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+                    "clip_count": 3,
+                    "min_dur": 20,
+                    "max_dur": 45,
+                    "framing": "face_track",
+                    "subtitle_style": "karaoke_box",
+                },
                 auth,
             )
-            assert code == 200, f"Render start failed: {code} {body}"
+            assert code == 200, f"Clip job failed: {code} {body}"
             job_id = json.loads(body)["job_id"]
             job = {}
-            for _ in range(40):
+            for _ in range(60):
                 time.sleep(0.1)
                 c, _, b = _http_req(f"{base}/api/jobs/{job_id}", headers=auth)
                 assert c == 200
                 job = json.loads(b)
                 if job["status"] in ("done", "error", "cancelled"):
                     break
-            assert job["status"] == "done", f"Render did not complete: {job}"
-            assert job["progress"] == 100.0 and job["result"]["srt_preview"]
+            assert job["status"] == "done" and len(job["clips"]) == 3, f"Unexpected job: {job}"
+            cid = job["clips"][0]["clip_id"]
+            print(f"[OK] /api/clip-jobs (URL) -> {len(job['clips'])} clips rendered")
 
-            for asset, magic in (("video", b"ftypmp42"), ("srt", b"00:00:"), ("thumbnail", b"\x89PNG")):
-                c, _, b = _http_req(f"{base}/api/jobs/{job_id}/{asset}?token={token}")
-                assert c == 200 and magic in b, f"Asset {asset} invalid: code={c}"
-            print(f"[OK] /api/render -> poll -> /video, /srt, /thumbnail (job={job_id})")
+            # 4. Assets download via ?token=
+            for asset, magic in (("video", b"ftypmp42"), ("srt", b"-->"), ("thumbnail", b"\x89PNG")):
+                c, _, b = _http_req(f"{base}/api/jobs/{job_id}/clips/{cid}/{asset}?token={token}")
+                assert c == 200 and magic in b, f"Asset {asset} invalid: {c}"
+            print("[OK] /clips/{id}/video, /srt, /thumbnail")
 
-            # 7. Validate Colab .ipynb integrity
+            # 5. Rerender clip switching to blur_fit
+            old_ver = job["clips"][0]["version"]
+            c, _, b = _http_req(
+                f"{base}/api/jobs/{job_id}/clips/{cid}/rerender",
+                "POST",
+                {"title": "Hook Baru Uji", "framing": "blur_fit", "subtitle_style": "pop_bold"},
+                auth,
+            )
+            assert c == 200
+            for _ in range(40):
+                time.sleep(0.1)
+                _, _, jb = _http_req(f"{base}/api/jobs/{job_id}", headers=auth)
+                clip_now = next(x for x in json.loads(jb)["clips"] if x["clip_id"] == cid)
+                if clip_now["status"] == "done":
+                    break
+            assert clip_now["framing"] == "blur_fit" and clip_now["version"] > old_ver
+            print("[OK] /clips/{id}/rerender (face_track -> blur_fit, version bumped)")
+
+            # 6. Manual clip creation
+            c, _, b = _http_req(
+                f"{base}/api/jobs/{job_id}/clips",
+                "POST",
+                {"title": "Klip Manual", "start": 5.0, "end": 25.0, "framing": "blur_fit"},
+                auth,
+            )
+            assert c == 200
+            mcid = json.loads(b)["clip_id"]
+            for _ in range(40):
+                time.sleep(0.1)
+                _, _, jb = _http_req(f"{base}/api/jobs/{job_id}", headers=auth)
+                mclip = next(x for x in json.loads(jb)["clips"] if x["clip_id"] == mcid)
+                if mclip["status"] == "done":
+                    break
+            assert mclip["status"] == "done" and mclip["analyzer"] == "manual"
+            print("[OK] POST /api/jobs/{id}/clips (manual clip)")
+
+            # 7. Upload source job smoke check
+            c, _, b = _http_req(
+                f"{base}/api/clip-jobs",
+                "POST",
+                {"source_type": "upload", "source_id": up["source_id"], "clip_count": 2, "min_dur": 20, "max_dur": 45},
+                auth,
+            )
+            assert c == 200
+            print("[OK] /api/clip-jobs (upload source accepted)")
+
+            # 8. Validate Colab .ipynb (5 cells, L4 metadata, AST valid)
             nb_path = os.path.join(ROOT_DIR, "colab", "Hana_Video_Clipper_Colab.ipynb")
             with open(nb_path, "r", encoding="utf-8") as f:
                 nb = json.load(f)
-            assert len(nb["cells"]) == 11, f"Expected 11 cells, got {len(nb['cells'])}"
+            assert len(nb["cells"]) == 5, f"Expected 5 cells, got {len(nb['cells'])}"
+            assert nb["metadata"]["colab"]["gpuType"] == "L4"
             for i, cell in enumerate(nb["cells"]):
                 if cell["cell_type"] == "code":
-                    src = "".join(cell["source"])
-                    cleaned = "\n".join(ln if not ln.lstrip().startswith("!") else "pass" for ln in src.splitlines())
-                    ast.parse(cleaned, filename=f"nb_cell_{i}.py")
-            print("[OK] colab/Hana_Video_Clipper_Colab.ipynb (11 cells, AST valid)")
-            print("\nALL BRIDGE TESTS PASSED!")
+                    ast.parse("".join(cell["source"]), filename=f"nb_cell_{i}.py")
+            print("[OK] colab/Hana_Video_Clipper_Colab.ipynb (5 cells, L4, AST valid)")
+            print("\nALL CLIPPER BRIDGE TESTS PASSED!")
         finally:
             srv.should_exit = True
             t.join(timeout=3)
 
 
 def serve_mock(port: int, token: str) -> None:
-    tmpdir = tempfile.mkdtemp(prefix="hana_mock_bridge_")
-    app = bridge_cell.create_hana_api_app(make_mock_engine(0.45), api_token=token, output_dir=tmpdir)
-    print(f"Hana Mock Colab Bridge listening on http://127.0.0.1:{port} (token={token or 'NONE'})")
+    tmpdir = tempfile.mkdtemp(prefix="hana_clipper_mock_")
+    app = bridge_cell.create_hana_api_app(make_mock_engine(0.35), api_token=token, output_dir=tmpdir)
+    print(f"Hana AI Video Clipper Mock Bridge (L4) listening on http://127.0.0.1:{port} (token={token or 'NONE'})")
     uvicorn.run(app, host="127.0.0.1", port=port, log_level="warning")
 
 

@@ -4,10 +4,10 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="color-scheme" content="dark" />
-    <title>Hana Video Clipper — Studio Animasi Vertikal 9:16 + Google Colab GPU</title>
+    <title>Hana Video Clipper — AI Clip Video Panjang Jadi Shorts 9:16</title>
     <meta
       name="description"
-      content="Rakit scene motion graphics vertikal 9:16 langsung di browser dengan preview instan, lalu render HD 1080×1920 menggunakan narasi AI dan Google Colab GPU milikmu sendiri."
+      content="Unggah video panjang atau tempel link YouTube, lalu potong otomatis menjadi klip vertikal 9:16 siap viral dengan Auto Face-Tracking, Background Blur, dan subtitle karaoke di Google Colab L4 GPU."
     />
     <link
       rel="icon"
@@ -25,15 +25,12 @@
     <!-- Landing Page View -->
     <div id="view-landing" class="view-landing"></div>
 
-    <!-- Studio Workbench View -->
+    <!-- Studio Workbench View (Intake -> Processing -> Clips) -->
     <div id="view-studio" class="view-studio" hidden></div>
 
-    <!-- Native Top-Layer Modal Dialogs (no role="dialog" or aria-modal per native spec) -->
+    <!-- Native Top-Layer Modal Dialogs -->
     <dialog id="colab-dialog" class="modal modal-sm" closedby="any" aria-labelledby="colab-dialog-title"></dialog>
-    <dialog id="render-dialog" class="modal modal-lg" closedby="any" aria-labelledby="render-dialog-title"></dialog>
-    <dialog id="storyboard-dialog" class="modal modal-xl" closedby="any" aria-labelledby="storyboard-dialog-title"></dialog>
-    <dialog id="json-dialog" class="modal modal-md" closedby="any" aria-labelledby="json-dialog-title"></dialog>
-    <dialog id="template-picker-dialog" class="modal modal-sm" closedby="any" aria-labelledby="template-picker-title"></dialog>
+    <dialog id="manual-clip-dialog" class="modal modal-sm" closedby="any" aria-labelledby="manual-clip-title"></dialog>
 
     <!-- Toast Notifications -->
     <div id="toast-region" class="toast-region" aria-live="polite" aria-atomic="true"></div>

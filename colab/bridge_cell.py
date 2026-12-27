@@ -1,68 +1,43 @@
-# @title 9. Jalankan API Server Bridge untuk Website Hana Video Clipper
-# Menghubungkan mesin animasi 9:16 Google Colab ke website Hana Video Clipper
+# @title 4. Jalankan API Server Bridge untuk Hana Video Clipper
+# Menghubungkan mesin AI Video Clipper (Google Colab L4 GPU) ke website Hana Video Clipper
 # melalui Cloudflare Quick Tunnel (HTTPS gratis, tanpa akun atau token Cloudflare).
 
 PORT = 8000  # @param {type:"integer"}
 PAKAI_TOKEN = True  # @param {type:"boolean"}
 TOKEN_KUSTOM = ""  # @param {type:"string"}
+GEMINI_API_KEY = ""  # @param {type:"string"}
+WHISPER_MODEL = "medium"  # @param ["small", "medium", "large-v3-turbo"]
 STUDIO_URL = "https://atnan49.github.io/Hana-Video-Cliper/"  # @param {type:"string"}
 
-import asyncio
 import hmac
-import importlib.util
 import inspect
-import io
-import math
 import os
 import re
 import secrets
 import shutil
 import stat
 import subprocess
-import sys
 import threading
 import time
 import urllib.parse
 import urllib.request
 import uuid
-from concurrent.futures import ThreadPoolExecutor
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Dict, List, Optional
 
-REQUIRED_ENGINE_KEYS = (
-    "THEMES",
-    "SCENE_RENDERERS",
-    "INDONESIAN_VOICES",
-    "WIDTH",
-    "HEIGHT",
-    "validate_project",
-    "find_font",
-    "get_font",
-    "_estimate_word_timings",
-    "build_caption_chunks",
-    "draw_dynamic_subtitle",
-    "get_scene_sfx_times",
-    "_build_scene_schedule",
-    "generate_narration",
-    "build_master_audio",
-    "export_srt",
-    "render_scene_frame",
-    "_render_timeline_frame",
-)
-
-IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp"}
-AUDIO_EXTS = {".mp3", ".wav", ".m4a", ".ogg"}
-MAX_UPLOAD_BYTES = 30 * 1024 * 1024  # 30 MB
+VIDEO_EXTS = {".mp4", ".mov", ".mkv", ".webm", ".m4v"}
+MAX_VIDEO_BYTES = 1024 * 1024 * 1024  # 1 GB
+UPLOAD_CHUNK_BYTES = 1024 * 1024  # 1 MB
 
 
-def _sanitize_stem(name: str, fallback: str = "hana_video") -> str:
+def _sanitize_stem(name: str, fallback: str = "hana_clip") -> str:
     cleaned = re.sub(r"[^a-zA-Z0-9_-]+", "_", str(name or "").strip()).strip("_-")
-    return (cleaned[:64] or fallback)
+    return cleaned[:64] or fallback
 
 
-def _sanitize_filename(name: str, default_ext: str = "") -> str:
-    base = os.path.basename(str(name or "file"))
+def _sanitize_filename(name: str, default_ext: str = ".mp4") -> str:
+    base = os.path.basename(str(name or "video"))
     stem, ext = os.path.splitext(base)
-    safe_stem = _sanitize_stem(stem, fallback="asset")
+    safe_stem = _sanitize_stem(stem, fallback="video")
     safe_ext = re.sub(r"[^a-zA-Z0-9.]+", "", ext.lower()) or default_ext
     return f"{safe_stem}{safe_ext}"
 
@@ -103,278 +78,58 @@ def _short_gpu_name(gpu_name: str, has_nvenc: bool) -> str:
     return "GPU" if has_nvenc else "CPU"
 
 
-def _build_storyboard_png_bytes(engine: Dict[str, Any], project: Dict[str, Any], show_safe_zone: bool = False) -> bytes:
-    from PIL import Image, ImageDraw
-
-    validate_project = engine["validate_project"]
-    validate_project(project, verbose=False)
-
-    themes = engine["THEMES"]
-    width = engine["WIDTH"]
-    height = engine["HEIGHT"]
-    theme_name = project.get("theme", "cyber_ai")
-    series_tag = project.get("series_tag", "FAKTA & TEKNOLOGI")
-    subtitle_style = project.get("subtitle_style", "karaoke_box")
-    watermark = project.get("watermark", "")
-    scenes = project["scenes"]
-
-    render_scene_frame = engine["render_scene_frame"]
-    estimate_words = engine["_estimate_word_timings"]
-    build_chunks = engine["build_caption_chunks"]
-    draw_sub = engine["draw_dynamic_subtitle"]
-    get_font = engine["get_font"]
-
-    thumbs = []
-    tw, th = 360, 640
-    for idx, sc in enumerate(scenes):
-        fake_dur = 6.0
-        narr = str(sc.get("narration", "")).strip()
-        sample_words = estimate_words(" ".join(narr.split()[:5]) or "Contoh subtitle dinamis", 0.0, 2.2)
-        chunks = build_chunks(sample_words)
-        frame = render_scene_frame(
-            sc,
-            t_local=fake_dur * 0.72,
-            scene_dur=fake_dur,
-            global_t=idx * 2.0 + 1.5,
-            theme_name=theme_name,
-            series_tag=series_tag,
-            caption_chunks=chunks,
-            seed=100 + idx,
-            scene_idx=idx,
-            total_scenes=len(scenes),
-            audio_level=0.62,
-            subtitle_style=subtitle_style,
-            watermark=watermark,
-            show_safe_zone=show_safe_zone,
-            include_subtitle=False,
-        )
-        ov_sub = Image.new("RGBA", (width, height), (0, 0, 0, 0))
-        draw_sub(ImageDraw.Draw(ov_sub, "RGBA"), 1.05, chunks, themes[theme_name], style=subtitle_style)
-        img = (
-            Image.alpha_composite(Image.fromarray(frame).convert("RGBA"), ov_sub)
-            .convert("RGB")
-            .resize((tw, th), Image.Resampling.LANCZOS)
-        )
-        d = ImageDraw.Draw(img, "RGBA")
-        lbl = f"#{idx+1} {sc.get('type', 'hook').upper()}"
-        fl = get_font(16, "extrabold")
-        bb = d.textbbox((0, 0), lbl, font=fl)
-        d.rounded_rectangle(
-            [12, th - 42, 30 + bb[2] - bb[0], th - 12],
-            radius=9,
-            fill=(0, 0, 0, 195),
-            outline=(255, 255, 255, 70),
-            width=1,
-        )
-        d.text((21, th - 37), lbl, font=fl, fill=(255, 255, 255, 255))
-        thumbs.append(img)
-
-    cols = min(3, len(thumbs))
-    rows = int(math.ceil(len(thumbs) / cols))
-    pad = 18
-    sheet = Image.new("RGB", (cols * tw + (cols + 1) * pad, rows * th + (rows + 1) * pad), (9, 9, 11))
-    for i, im in enumerate(thumbs):
-        r, c = divmod(i, cols)
-        sheet.paste(im, (pad + c * (tw + pad), pad + r * (th + pad)))
-
-    buf = io.BytesIO()
-    sheet.save(buf, format="PNG", optimize=True)
-    return buf.getvalue()
-
-
-def _default_render_with_progress(
-    engine: Dict[str, Any],
-    project: Dict[str, Any],
-    output_path: str,
-    quality: str,
-    on_progress: Callable[[str, float, str], None],
-    cancel_event: threading.Event,
-) -> Dict[str, Any]:
-    """Merender MP4 + SRT + Thumbnail menggunakan fungsi Cell 2-5 dengan laporan progres."""
-    from PIL import Image
-
-    t0 = time.time()
-    engine["validate_project"](project, verbose=False)
-
-    out_dir = os.path.dirname(output_path) or "."
-    os.makedirs(out_dir, exist_ok=True)
-    stem = os.path.splitext(output_path)[0]
-    srt_path = stem + ".srt"
-    thumb_path = stem + "_thumb.png"
-    master_wav = stem + "_master.wav"
-
-    themes = engine["THEMES"]
-    voices_map = engine["INDONESIAN_VOICES"]
-    width = engine["WIDTH"]
-    height = engine["HEIGHT"]
-
-    theme_name = project.get("theme", "cyber_ai")
-    theme = themes[theme_name]
-    voice_key = project.get("voice", "pria")
-    voice = voices_map.get(voice_key, voice_key)
-    rate = project.get("voice_rate", "+8%")
-    series_tag = project.get("series_tag", "FAKTA & TEKNOLOGI")
-    subtitle_style = project.get("subtitle_style", "karaoke_box")
-    watermark = project.get("watermark", "")
-    bgm_style = project.get("bgm_style", theme.get("default_bgm", "cyber"))
-    bgm_volume = float(project.get("bgm_volume", 0.22))
-    enable_sfx = bool(project.get("enable_sfx", True))
-    transition = project.get("transition", "crossfade")
-    trans_dur = float(project.get("transition_duration", 0.35))
-    pad_after = max(
-        float(project.get("scene_padding", 0.50)),
-        trans_dur + 0.14 if transition in ("crossfade", "slide_up") else 0.30,
-    )
-
-    is_draft = str(quality).lower() == "draft"
-    fps = 20 if is_draft else 30
-
-    scenes = project["scenes"]
-    total_scenes = len(scenes)
-    prepared = []
-
-    for idx, sc in enumerate(scenes):
-        if cancel_event.is_set():
-            raise RuntimeError("CANCELLED")
-        pct = 5.0 + (20.0 * idx / max(1, total_scenes))
-        on_progress("narration", pct, f"Menyiapkan narasi scene {idx + 1}/{total_scenes}...")
-        narr = str(sc.get("narration", "")).strip()
-        if narr:
-            info = engine["generate_narration"](narr, voice=voice, rate=rate, use_cache=True)
-            dur = info["duration"] + pad_after
-            chunks = engine["build_caption_chunks"](info["words"])
-            samples = info["samples"]
-            eng = info["engine"]
-        else:
-            dur = float(sc.get("duration", 4.0))
-            chunks, samples, eng = [], None, "hening"
-        prepared.append({
-            "scene": sc,
-            "duration": dur,
-            "chunks": chunks,
-            "samples": samples,
-            "sfx_times": engine["get_scene_sfx_times"](sc, dur),
-            "engine": eng,
-            "offset": 0.0,
-        })
-
-    if cancel_event.is_set():
-        raise RuntimeError("CANCELLED")
-
-    total_dur, overlap = engine["_build_scene_schedule"](prepared, transition, trans_dur)
-    on_progress("audio", 27.0, "Meracik audio studio (BGM, auto-ducking & SFX)...")
-    _, audio_levels = engine["build_master_audio"](
-        prepared,
-        total_dur,
-        fps,
-        master_wav,
-        bgm_style=bgm_style,
-        bgm_volume=bgm_volume,
-        enable_sfx=enable_sfx,
-    )
-    engine["export_srt"](prepared, srt_path)
-
-    if cancel_event.is_set():
-        if os.path.exists(master_wav):
-            os.remove(master_wav)
-        raise RuntimeError("CANCELLED")
-
-    on_progress("thumbnail", 35.0, "Membuat cover thumbnail...")
-    first = prepared[0]
-    thumb_arr = engine["render_scene_frame"](
-        first["scene"],
-        first["duration"] * 0.65,
-        first["duration"],
-        1.2,
-        theme_name,
-        series_tag,
-        [],
-        seed=100,
-        scene_idx=0,
-        total_scenes=total_scenes,
-        audio_level=0.55,
-        subtitle_style=subtitle_style,
-        watermark=watermark,
-        include_subtitle=False,
-    )
-    Image.fromarray(thumb_arr).save(thumb_path, optimize=True)
-
-    use_nvenc = bool(engine.get("HAS_NVENC", False))
-    encoder_name = "h264_nvenc" if use_nvenc else "libx264"
-    v_args = (
-        ["-c:v", "h264_nvenc", "-preset", "p4", "-cq", "22" if is_draft else "20"]
-        if use_nvenc
-        else ["-c:v", "libx264", "-preset", "veryfast" if is_draft else "fast", "-crf", "22" if is_draft else "20"]
-    )
-    vf_args = ["-vf", "scale=720:1280:flags=lanczos"] if is_draft else []
-
-    cmd = [
-        "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
-        "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{width}x{height}", "-r", str(fps), "-i", "pipe:0",
-        "-i", master_wav,
-        *vf_args, *v_args,
-        "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k",
-        "-shortest", "-movflags", "+faststart", output_path,
-    ]
-
-    total_frames = max(1, int(math.ceil(total_dur * fps)))
-    cpu_cores = int(engine.get("CPU_CORES", os.cpu_count() or 2))
-    workers = max(2, min(8, cpu_cores))
-    batch_size = min(16, workers * 2)
-    on_progress("frames", 38.0, f"Merender 0/{total_frames} frame ({encoder_name} · {workers} worker)...")
-
-    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE)
-    render_tl = engine["_render_timeline_frame"]
-
-    def _worker(fi: int) -> bytes:
-        return render_tl(
-            fi, fps, prepared, total_dur, transition, trans_dur, overlap,
-            theme_name, series_tag, subtitle_style, watermark, audio_levels,
-        ).tobytes()
-
-    done_frames = 0
-    try:
-        with ThreadPoolExecutor(max_workers=workers) as pool:
-            for start in range(0, total_frames, batch_size):
-                if cancel_event.is_set():
-                    raise RuntimeError("CANCELLED")
-                idxs = range(start, min(total_frames, start + batch_size))
-                for raw in pool.map(_worker, idxs):
-                    if cancel_event.is_set():
-                        raise RuntimeError("CANCELLED")
-                    assert proc.stdin is not None
-                    proc.stdin.write(raw)
-                    done_frames += 1
-                pct = 38.0 + (60.0 * done_frames / total_frames)
-                on_progress("frames", pct, f"Merender {done_frames}/{total_frames} frame ({encoder_name} · {workers} worker)...")
-
-        assert proc.stdin is not None and proc.stderr is not None
-        proc.stdin.close()
-        stderr_out = proc.stderr.read().decode(errors="ignore")
-        ret = proc.wait()
-        if ret != 0:
-            raise RuntimeError(f"FFmpeg gagal ({encoder_name}): {stderr_out[:400]}")
-    except Exception:
-        try:
-            proc.kill()
-        except Exception:
-            pass
-        raise
-    finally:
-        if os.path.exists(master_wav):
-            os.remove(master_wav)
-
-    size_mb = os.path.getsize(output_path) / (1024 * 1024)
-    elapsed = time.time() - t0
+def _public_clip(clip: Dict[str, Any]) -> Dict[str, Any]:
     return {
-        "video_path": output_path,
-        "srt_path": srt_path,
-        "thumbnail_path": thumb_path,
-        "duration": total_dur,
-        "size_mb": round(size_mb, 2),
-        "encoder": encoder_name,
-        "elapsed": round(elapsed, 1),
+        "clip_id": clip["clip_id"],
+        "rank": clip["rank"],
+        "title": clip["title"],
+        "hook_line": clip["hook_line"],
+        "reason": clip["reason"],
+        "viral_score": clip["viral_score"],
+        "start": round(float(clip["start"]), 2),
+        "end": round(float(clip["end"]), 2),
+        "duration": round(max(0.0, float(clip["end"]) - float(clip["start"])), 2),
+        "framing": clip["framing"],
+        "subtitle_style": clip["subtitle_style"],
+        "subtitle_pos": clip["subtitle_pos"],
+        "show_subtitles": bool(clip["show_subtitles"]),
+        "show_hook_title": bool(clip["show_hook_title"]),
+        "quality": clip["quality"],
+        "hashtags": list(clip.get("hashtags") or []),
+        "analyzer": clip.get("analyzer", "local_l4_scorer"),
+        "status": clip["status"],
+        "error": clip.get("error"),
+        "size_mb": clip.get("size_mb", 0.0),
+        "encoder": clip.get("encoder", ""),
+        "srt_preview": clip.get("srt_preview", ""),
+        "version": int(clip.get("version", 1)),
     }
+
+
+def _public_job(job: Dict[str, Any]) -> Dict[str, Any]:
+    clips_pub = [_public_clip(c) for c in job.get("clips", [])]
+    return {
+        "job_id": job["job_id"],
+        "status": job["status"],
+        "stage": job["stage"],
+        "progress": round(float(job["progress"]), 1),
+        "message": job["message"],
+        "error": job.get("error"),
+        "language": job.get("language", "auto"),
+        "analyzer": job.get("analyzer", ""),
+        "source": job.get("source"),
+        "clips": clips_pub,
+    }
+
+
+def _read_srt_preview(srt_path: str) -> str:
+    if not srt_path or not os.path.exists(srt_path):
+        return ""
+    try:
+        with open(srt_path, "r", encoding="utf-8", errors="ignore") as f:
+            return "\n".join(f.read().splitlines()[:18])
+    except Exception:
+        return ""
 
 
 def create_hana_api_app(
@@ -383,9 +138,9 @@ def create_hana_api_app(
     output_dir: str = "/content/output",
 ):
     """Bangun aplikasi FastAPI untuk menjembatani website Hana Video Clipper ke Colab."""
-    from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
+    from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, UploadFile
     from fastapi.middleware.cors import CORSMiddleware
-    from fastapi.responses import FileResponse, JSONResponse, Response
+    from fastapi.responses import FileResponse
 
     os.makedirs(output_dir, exist_ok=True)
     uploads_dir = os.path.join(output_dir, "_uploads")
@@ -393,21 +148,22 @@ def create_hana_api_app(
     os.makedirs(uploads_dir, exist_ok=True)
     os.makedirs(jobs_dir, exist_ok=True)
 
-    app = FastAPI(title="Hana Video Clipper Engine API", version="1.0.0")
+    app = FastAPI(title="Hana AI Video Clipper API", version="2.0.0")
     cors_kwargs: Dict[str, Any] = {
         "allow_origins": ["*"],
         "allow_credentials": False,
         "allow_methods": ["*"],
         "allow_headers": ["*"],
-        "expose_headers": ["Content-Disposition"],
+        "expose_headers": ["Content-Disposition", "Accept-Ranges", "Content-Length", "Content-Range"],
     }
     if "allow_private_network" in inspect.signature(CORSMiddleware.__init__).parameters:
         cors_kwargs["allow_private_network"] = True
     app.add_middleware(CORSMiddleware, **cors_kwargs)
 
     expected_token = str(api_token or "").strip()
+    sources: Dict[str, Dict[str, Any]] = {}
     jobs: Dict[str, Dict[str, Any]] = {}
-    jobs_lock = threading.Lock()
+    state_lock = threading.Lock()
     render_lock = threading.Lock()
 
     def verify_auth(request: Request, token: Optional[str] = Query(default=None)) -> None:
@@ -417,289 +173,594 @@ def create_hana_api_app(
         if not provided or not hmac.compare_digest(provided, expected_token):
             raise HTTPException(status_code=401, detail="Token keamanan tidak valid atau kosong.")
 
-    def _public_job(job: Dict[str, Any]) -> Dict[str, Any]:
-        return {
-            "job_id": job["job_id"],
-            "status": job["status"],
-            "stage": job["stage"],
-            "progress": round(float(job["progress"]), 1),
-            "message": job["message"],
-            "error": job["error"],
-            "result": job["result"],
-        }
+    def _find_clip(job: Dict[str, Any], clip_id: str) -> Optional[Dict[str, Any]]:
+        for c in job.get("clips", []):
+            if c["clip_id"] == clip_id:
+                return c
+        return None
+
+    def _render_single_clip_worker(job_id: str, clip_id: str) -> None:
+        with render_lock:
+            with state_lock:
+                job = jobs.get(job_id)
+                if not job:
+                    return
+                clip = _find_clip(job, clip_id)
+                if not clip:
+                    return
+                video_path = job["source_path"]
+                words = list(job.get("words") or [])
+                has_nvenc = bool(engine.get("HAS_NVENC", False))
+                clip_dir = os.path.join(jobs_dir, job_id, "clips", clip_id)
+                cfg = {
+                    "start": clip["start"],
+                    "end": clip["end"],
+                    "title": clip["title"],
+                    "framing": clip["framing"],
+                    "subtitle_style": clip["subtitle_style"],
+                    "subtitle_pos": clip["subtitle_pos"],
+                    "show_subtitles": clip["show_subtitles"],
+                    "show_hook_title": clip["show_hook_title"],
+                    "quality": clip["quality"],
+                }
+                cancel_event = job["cancel_event"]
+
+            try:
+                res = engine["render_clip_assets"](
+                    video_path=video_path,
+                    clip_cfg=cfg,
+                    words=words,
+                    out_dir=clip_dir,
+                    has_nvenc=has_nvenc,
+                    cancel_event=cancel_event,
+                )
+                srt_preview = _read_srt_preview(res.get("srt_path", ""))
+                with state_lock:
+                    clip["status"] = "done"
+                    clip["error"] = None
+                    clip["size_mb"] = round(float(res.get("size_mb", 0.0)), 2)
+                    clip["encoder"] = str(res.get("encoder") or ("h264_nvenc" if has_nvenc else "libx264"))
+                    clip["srt_preview"] = srt_preview
+                    clip["version"] = int(clip.get("version", 1)) + 1
+                    clip["files"] = {
+                        "video": res.get("video_path", ""),
+                        "srt": res.get("srt_path", ""),
+                        "thumbnail": res.get("thumbnail_path", ""),
+                    }
+            except Exception as exc:
+                with state_lock:
+                    clip["status"] = "error"
+                    clip["error"] = str(exc)
 
     @app.get("/api/health")
     def health(_: None = Depends(verify_auth)):
         has_nvenc = bool(engine.get("HAS_NVENC", False))
         gpu_name = _detect_gpu_name(engine)
         gpu_short = _short_gpu_name(gpu_name, has_nvenc)
-        find_font = engine.get("find_font")
-        font_ready = bool(find_font("extrabold")) if callable(find_font) else False
         return {
             "ok": True,
-            "app": "Hana Video Clipper Engine",
-            "version": "1.0.0",
+            "app": "Hana AI Video Clipper Engine",
+            "version": "2.0.0",
+            "mode": "video_clipper",
             "gpu_nvenc": has_nvenc,
             "gpu_name": gpu_name or ("NVIDIA GPU" if has_nvenc else "CPU"),
             "gpu_short": gpu_short,
             "encoder": "h264_nvenc" if has_nvenc else "libx264",
             "cpu_cores": int(engine.get("CPU_CORES", os.cpu_count() or 2)),
-            "themes": list(engine["THEMES"].keys()),
-            "templates": list(engine["SCENE_RENDERERS"].keys()),
-            "voices": dict(engine.get("INDONESIAN_VOICES", {})),
-            "font_ready": font_ready,
+            "whisper_model": str(engine.get("WHISPER_MODEL", "medium")),
+            "has_gemini_default": bool(str(engine.get("GEMINI_API_KEY") or "").strip()),
             "auth_required": bool(expected_token),
         }
 
-    @app.post("/api/validate")
-    def validate_endpoint(payload: Dict[str, Any], _: None = Depends(verify_auth)):
-        project = payload.get("project") if isinstance(payload, dict) else None
-        if not isinstance(project, dict):
-            raise HTTPException(status_code=400, detail="Payload harus memiliki objek 'project'.")
-        try:
-            warnings = engine["validate_project"](project, verbose=False)
-            return {"valid": True, "warnings": list(warnings or [])}
-        except Exception as exc:
-            raise HTTPException(status_code=400, detail=str(exc))
-
-    @app.post("/api/preview-storyboard")
-    def preview_storyboard_endpoint(payload: Dict[str, Any], _: None = Depends(verify_auth)):
-        project = payload.get("project") if isinstance(payload, dict) else None
-        show_safe_zone = bool(payload.get("show_safe_zone", False)) if isinstance(payload, dict) else False
-        if not isinstance(project, dict):
-            raise HTTPException(status_code=400, detail="Payload harus memiliki objek 'project'.")
-        try:
-            custom_sb = engine.get("render_storyboard_bytes")
-            if callable(custom_sb):
-                png_bytes = custom_sb(project, show_safe_zone)
-            else:
-                png_bytes = _build_storyboard_png_bytes(engine, project, show_safe_zone)
-            return Response(content=png_bytes, media_type="image/png")
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc))
-        except Exception as exc:
-            raise HTTPException(status_code=500, detail=f"Gagal merender storyboard: {exc}")
-
-    @app.post("/api/upload-media")
-    async def upload_media(
+    @app.post("/api/upload-video")
+    async def upload_video(
         file: UploadFile = File(...),
-        kind: str = Form("image"),
         _: None = Depends(verify_auth),
     ):
-        kind_norm = str(kind or "image").lower().strip()
-        if kind_norm not in ("image", "audio"):
-            raise HTTPException(status_code=400, detail="Parameter 'kind' harus 'image' atau 'audio'.")
-
-        orig_name = file.filename or ("upload.png" if kind_norm == "image" else "upload.mp3")
+        orig_name = file.filename or "video.mp4"
         ext = os.path.splitext(orig_name)[1].lower()
-        allowed = IMAGE_EXTS if kind_norm == "image" else AUDIO_EXTS
-        if ext not in allowed:
+        if ext not in VIDEO_EXTS:
             raise HTTPException(
                 status_code=400,
-                detail=f"Format file '{ext}' tidak didukung untuk {kind_norm}. Gunakan: {', '.join(sorted(allowed))}",
+                detail=f"Format video '{ext}' tidak didukung. Gunakan: {', '.join(sorted(VIDEO_EXTS))}",
             )
 
-        content = await file.read()
-        if not content:
-            raise HTTPException(status_code=400, detail="File kosong.")
-        if len(content) > MAX_UPLOAD_BYTES:
-            raise HTTPException(status_code=413, detail="Ukuran file maksimal 30 MB.")
-
-        safe_name = f"{uuid.uuid4().hex[:8]}_{_sanitize_filename(orig_name, default_ext=ext)}"
+        source_id = f"src_{uuid.uuid4().hex[:10]}"
+        safe_name = f"{source_id}_{_sanitize_filename(orig_name, default_ext=ext)}"
         dest_path = os.path.join(uploads_dir, safe_name)
-        with open(dest_path, "wb") as f:
-            f.write(content)
+
+        total_bytes = 0
+        try:
+            with open(dest_path, "wb") as out_f:
+                while True:
+                    chunk = await file.read(UPLOAD_CHUNK_BYTES)
+                    if not chunk:
+                        break
+                    total_bytes += len(chunk)
+                    if total_bytes > MAX_VIDEO_BYTES:
+                        raise HTTPException(status_code=413, detail="Ukuran video maksimal 1 GB.")
+                    out_f.write(chunk)
+        except HTTPException:
+            if os.path.exists(dest_path):
+                os.remove(dest_path)
+            raise
+        except Exception as exc:
+            if os.path.exists(dest_path):
+                os.remove(dest_path)
+            raise HTTPException(status_code=500, detail=f"Gagal menyimpan video: {exc}")
+
+        if total_bytes == 0:
+            if os.path.exists(dest_path):
+                os.remove(dest_path)
+            raise HTTPException(status_code=400, detail="File video kosong.")
+
+        probed = engine["probe_video"](dest_path)
+        meta = {
+            "source_id": source_id,
+            "path": dest_path,
+            "filename": orig_name,
+            "title": os.path.splitext(orig_name)[0],
+            "size_bytes": total_bytes,
+            "duration": float(probed.get("duration", 0.0)),
+            "width": int(probed.get("width", 1920)),
+            "height": int(probed.get("height", 1080)),
+        }
+        with state_lock:
+            sources[source_id] = meta
 
         return {
             "ok": True,
-            "path": dest_path,
-            "filename": safe_name,
-            "size_bytes": len(content),
-            "kind": kind_norm,
+            "source_id": source_id,
+            "filename": orig_name,
+            "size_bytes": total_bytes,
+            "duration": meta["duration"],
+            "width": meta["width"],
+            "height": meta["height"],
         }
 
-    @app.post("/api/render")
-    def start_render(payload: Dict[str, Any], _: None = Depends(verify_auth)):
+    @app.post("/api/clip-jobs")
+    def start_clip_job(payload: Dict[str, Any], _: None = Depends(verify_auth)):
         if not isinstance(payload, dict):
             raise HTTPException(status_code=400, detail="Body JSON tidak valid.")
-        project = payload.get("project")
-        quality = str(payload.get("quality", "hd")).lower()
+
+        source_type = str(payload.get("source_type") or "").strip().lower()
+        video_url = str(payload.get("video_url") or "").strip()
+        source_id = str(payload.get("source_id") or "").strip()
+
+        if source_type not in ("url", "upload"):
+            raise HTTPException(status_code=400, detail="source_type harus 'url' atau 'upload'.")
+        if source_type == "url" and not re.match(r"^https?://", video_url, re.IGNORECASE):
+            raise HTTPException(status_code=400, detail="Link video tidak valid. Gunakan URL http:// atau https://.")
+        if source_type == "upload":
+            with state_lock:
+                if source_id not in sources:
+                    raise HTTPException(status_code=404, detail="Video unggahan tidak ditemukan. Silakan unggah ulang.")
+
+        clip_count = max(1, min(10, int(payload.get("clip_count") or 4)))
+        min_dur = max(8.0, min(180.0, float(payload.get("min_dur") or 25.0)))
+        max_dur = max(min_dur, min(180.0, float(payload.get("max_dur") or 60.0)))
+        framing = str(payload.get("framing") or "face_track").lower()
+        if framing not in ("face_track", "blur_fit"):
+            framing = "face_track"
+        subtitle_style = str(payload.get("subtitle_style") or "karaoke_box").lower()
+        if subtitle_style not in ("karaoke_box", "pop_bold", "minimal_clean"):
+            subtitle_style = "karaoke_box"
+        subtitle_pos = str(payload.get("subtitle_pos") or "bottom_safe").lower()
+        if subtitle_pos not in ("bottom_safe", "mid_lower"):
+            subtitle_pos = "bottom_safe"
+        show_subtitles = bool(payload.get("show_subtitles", True))
+        show_hook_title = bool(payload.get("show_hook_title", True))
+        language = str(payload.get("language") or "auto").lower()
+        quality = str(payload.get("quality") or "hd").lower()
         if quality not in ("hd", "draft"):
             quality = "hd"
-        stem = _sanitize_stem(payload.get("filename", "hana_video"), fallback="hana_video")
-
-        if not isinstance(project, dict):
-            raise HTTPException(status_code=400, detail="Field 'project' wajib diisi.")
-        try:
-            engine["validate_project"](project, verbose=False)
-        except Exception as exc:
-            raise HTTPException(status_code=400, detail=str(exc))
+        gemini_key = str(payload.get("gemini_api_key") or engine.get("GEMINI_API_KEY") or "").strip()
+        whisper_model = str(engine.get("WHISPER_MODEL") or "medium")
 
         job_id = uuid.uuid4().hex[:12]
-        cancel_event = threading.Event()
         job_dir = os.path.join(jobs_dir, job_id)
         os.makedirs(job_dir, exist_ok=True)
-        out_mp4 = os.path.join(job_dir, f"{stem}.mp4")
+        cancel_event = threading.Event()
 
-        with jobs_lock:
+        with state_lock:
             jobs[job_id] = {
                 "job_id": job_id,
                 "status": "queued",
-                "stage": "queued",
-                "progress": 0.0,
-                "message": "Menunggu antrean render GPU...",
+                "stage": "intake",
+                "progress": 2.0,
+                "message": "Menyiapkan antrean pemrosesan...",
                 "error": None,
-                "result": None,
-                "files": {},
-                "filename": stem,
+                "language": language,
+                "analyzer": "",
+                "source": None,
+                "source_path": "",
+                "words": [],
+                "segments": [],
+                "clips": [],
                 "cancel_event": cancel_event,
             }
 
-        def _update(stage: str, pct: float, message: str) -> None:
-            with jobs_lock:
+        def _set(stage: str, pct: float, msg: str, status: str = "running") -> None:
+            with state_lock:
                 j = jobs.get(job_id)
-                if j and j["status"] not in ("done", "error", "cancelled"):
-                    j["status"] = "running"
+                if j and not cancel_event.is_set():
+                    j["status"] = status
                     j["stage"] = stage
-                    j["progress"] = max(0.0, min(99.0, float(pct)))
-                    j["message"] = message
+                    j["progress"] = round(max(0.0, min(100.0, float(pct))), 1)
+                    j["message"] = msg
 
-        def _worker_thread() -> None:
+        def _pipeline() -> None:
             with render_lock:
                 if cancel_event.is_set():
-                    with jobs_lock:
+                    with state_lock:
                         j = jobs[job_id]
                         j["status"] = "cancelled"
                         j["stage"] = "cancelled"
-                        j["message"] = "Render dibatalkan."
+                        j["message"] = "Proses dibatalkan."
                     return
                 try:
-                    _update("narration", 3.0, "Memulai proses render...")
-                    renderer_fn = engine.get("render_video_with_progress")
-                    if callable(renderer_fn):
-                        res = renderer_fn(project, out_mp4, quality, _update, cancel_event)
+                    # 1. Intake (download URL or load uploaded source)
+                    if source_type == "url":
+                        _set("intake", 5.0, "Mengunduh video dari link sumber...")
+                        src_info = engine["download_video_url"](
+                            video_url,
+                            os.path.join(job_dir, "source"),
+                            on_progress=lambda p, m: _set("intake", p, m),
+                        )
+                        source_meta = {
+                            "type": "url",
+                            "url": video_url,
+                            "title": src_info.get("title") or "Video Sumber",
+                            "duration": float(src_info.get("duration") or 0.0),
+                            "width": int(src_info.get("width") or 1920),
+                            "height": int(src_info.get("height") or 1080),
+                        }
+                        video_path = src_info["path"]
                     else:
-                        res = _default_render_with_progress(engine, project, out_mp4, quality, _update, cancel_event)
+                        with state_lock:
+                            up = dict(sources[source_id])
+                        _set("intake", 22.0, "Memuat video unggahan...")
+                        video_path = up["path"]
+                        source_meta = {
+                            "type": "upload",
+                            "filename": up["filename"],
+                            "title": up["title"],
+                            "duration": float(up.get("duration") or 0.0),
+                            "width": int(up.get("width") or 1920),
+                            "height": int(up.get("height") or 1080),
+                        }
 
-                    srt_preview = ""
-                    if os.path.exists(res["srt_path"]):
-                        with open(res["srt_path"], "r", encoding="utf-8", errors="ignore") as f:
-                            srt_preview = "\n".join(f.read().splitlines()[:18])
+                    with state_lock:
+                        jobs[job_id]["source"] = source_meta
+                        jobs[job_id]["source_path"] = video_path
 
-                    with jobs_lock:
+                    if cancel_event.is_set():
+                        raise RuntimeError("CANCELLED")
+
+                    # 2. Extract audio & transcribe with faster-whisper on L4
+                    wav_path = os.path.join(job_dir, "audio_16k.wav")
+                    _set("transcribe", 26.0, "Mengekstrak audio & kurva energi...")
+                    energy_curve: List[float] = []
+                    if source_meta.get("duration", 0) >= 0:
+                        try:
+                            engine["extract_audio_wav"](video_path, wav_path)
+                            energy_curve = engine["compute_audio_energy"](wav_path)
+                        except Exception:
+                            energy_curve = []
+
+                    if cancel_event.is_set():
+                        raise RuntimeError("CANCELLED")
+
+                    tr = engine["transcribe_video"](
+                        wav_path,
+                        language=language,
+                        model_size=whisper_model,
+                        device="auto",
+                        on_progress=lambda p, m: _set("transcribe", p, m),
+                    )
+                    segments = tr.get("segments") or []
+                    words = tr.get("words") or []
+                    detected_lang = tr.get("language") or language
+
+                    with state_lock:
+                        jobs[job_id]["segments"] = segments
+                        jobs[job_id]["words"] = words
+                        jobs[job_id]["language"] = detected_lang
+
+                    if os.path.exists(wav_path):
+                        try:
+                            os.remove(wav_path)
+                        except Exception:
+                            pass
+
+                    if cancel_event.is_set():
+                        raise RuntimeError("CANCELLED")
+
+                    # 3. Detect viral moments (Gemini optional or local smart scorer)
+                    _set("analyze", 54.0, "Menganalisis momen paling menarik & hook...")
+                    total_dur = float(source_meta.get("duration") or 0.0)
+                    if total_dur <= 0 and segments:
+                        total_dur = max(float(s.get("end", 0.0)) for s in segments)
+                        source_meta["duration"] = round(total_dur, 2)
+
+                    picked = engine["find_viral_clips"](
+                        segments=segments,
+                        duration=max(1.0, total_dur),
+                        energy_curve=energy_curve,
+                        clip_count=clip_count,
+                        min_dur=min_dur,
+                        max_dur=max_dur,
+                        gemini_api_key=gemini_key,
+                        language=detected_lang,
+                    )
+
+                    clips_state: List[Dict[str, Any]] = []
+                    for idx, item in enumerate(picked, start=1):
+                        cid = f"clip_{idx}_{uuid.uuid4().hex[:6]}"
+                        clips_state.append({
+                            "clip_id": cid,
+                            "rank": int(item.get("rank", idx)),
+                            "title": str(item.get("title") or f"Klip #{idx}"),
+                            "hook_line": str(item.get("hook_line") or item.get("title") or ""),
+                            "reason": str(item.get("reason") or ""),
+                            "viral_score": int(item.get("viral_score", 82)),
+                            "start": round(float(item["start"]), 2),
+                            "end": round(float(item["end"]), 2),
+                            "framing": str(item.get("suggested_framing") if framing == "face_track" and item.get("suggested_framing") == "blur_fit" else framing),
+                            "subtitle_style": subtitle_style,
+                            "subtitle_pos": subtitle_pos,
+                            "show_subtitles": show_subtitles,
+                            "show_hook_title": show_hook_title,
+                            "quality": quality,
+                            "hashtags": list(item.get("hashtags") or []),
+                            "analyzer": str(item.get("analyzer") or "local_l4_scorer"),
+                            "status": "pending",
+                            "error": None,
+                            "size_mb": 0.0,
+                            "encoder": "",
+                            "srt_preview": "",
+                            "version": 1,
+                            "files": {},
+                        })
+
+                    with state_lock:
+                        jobs[job_id]["clips"] = clips_state
+                        jobs[job_id]["analyzer"] = clips_state[0]["analyzer"] if clips_state else "local_l4_scorer"
+
+                    # 4. Render all clips into vertical 9:16 MP4 + SRT + Thumbnail
+                    has_nvenc = bool(engine.get("HAS_NVENC", False))
+                    total_c = max(1, len(clips_state))
+                    for i, clip in enumerate(clips_state):
+                        if cancel_event.is_set():
+                            raise RuntimeError("CANCELLED")
+                        base_pct = 60.0 + (38.0 * i / total_c)
+                        _set("render", base_pct, f"Merender klip {i + 1}/{total_c} ({'9:16 Face-Track' if clip['framing'] == 'face_track' else '9:16 Blur Fit'})...")
+                        with state_lock:
+                            clip["status"] = "rendering"
+                        clip_dir = os.path.join(job_dir, "clips", clip["clip_id"])
+                        res = engine["render_clip_assets"](
+                            video_path=video_path,
+                            clip_cfg={
+                                "start": clip["start"],
+                                "end": clip["end"],
+                                "title": clip["title"],
+                                "framing": clip["framing"],
+                                "subtitle_style": clip["subtitle_style"],
+                                "subtitle_pos": clip["subtitle_pos"],
+                                "show_subtitles": clip["show_subtitles"],
+                                "show_hook_title": clip["show_hook_title"],
+                                "quality": clip["quality"],
+                            },
+                            words=words,
+                            out_dir=clip_dir,
+                            has_nvenc=has_nvenc,
+                            cancel_event=cancel_event,
+                        )
+                        srt_preview = _read_srt_preview(res.get("srt_path", ""))
+                        with state_lock:
+                            clip["status"] = "done"
+                            clip["size_mb"] = round(float(res.get("size_mb", 0.0)), 2)
+                            clip["encoder"] = str(res.get("encoder") or ("h264_nvenc" if has_nvenc else "libx264"))
+                            clip["srt_preview"] = srt_preview
+                            clip["files"] = {
+                                "video": res.get("video_path", ""),
+                                "srt": res.get("srt_path", ""),
+                                "thumbnail": res.get("thumbnail_path", ""),
+                            }
+
+                    with state_lock:
                         j = jobs[job_id]
                         j["status"] = "done"
                         j["stage"] = "done"
                         j["progress"] = 100.0
-                        j["message"] = f"Selesai dalam {res.get('elapsed', 0)} detik"
-                        j["files"] = {
-                            "video": res["video_path"],
-                            "srt": res["srt_path"],
-                            "thumbnail": res["thumbnail_path"],
-                        }
-                        j["result"] = {
-                            "duration": round(float(res.get("duration", 0.0)), 2),
-                            "size_mb": round(float(res.get("size_mb", 0.0)), 2),
-                            "encoder": res.get("encoder", "libx264"),
-                            "elapsed": round(float(res.get("elapsed", 0.0)), 1),
-                            "filename": f"{stem}.mp4",
-                            "srt_preview": srt_preview,
-                        }
+                        j["message"] = f"Selesai! {len(clips_state)} klip vertikal siap ditinjau & diunduh."
                 except Exception as exc:
-                    with jobs_lock:
+                    with state_lock:
                         j = jobs[job_id]
                         if str(exc) == "CANCELLED" or cancel_event.is_set():
                             j["status"] = "cancelled"
                             j["stage"] = "cancelled"
-                            j["message"] = "Render dibatalkan oleh pengguna."
+                            j["message"] = "Pemrosesan dibatalkan."
                         else:
                             j["status"] = "error"
                             j["stage"] = "error"
                             j["error"] = str(exc)
-                            j["message"] = f"Gagal render: {exc}"
+                            j["message"] = f"Gagal memproses video: {exc}"
 
-        t = threading.Thread(target=_worker_thread, daemon=True)
-        t.start()
+        threading.Thread(target=_pipeline, daemon=True).start()
         return {"job_id": job_id, "status": "queued"}
 
     @app.get("/api/jobs/{job_id}")
     def get_job(job_id: str, _: None = Depends(verify_auth)):
-        with jobs_lock:
+        with state_lock:
             job = jobs.get(job_id)
             if not job:
-                raise HTTPException(status_code=404, detail="Job render tidak ditemukan.")
+                raise HTTPException(status_code=404, detail="Job pemrosesan tidak ditemukan.")
             return _public_job(job)
 
     @app.post("/api/jobs/{job_id}/cancel")
     def cancel_job(job_id: str, _: None = Depends(verify_auth)):
-        with jobs_lock:
+        with state_lock:
             job = jobs.get(job_id)
             if not job:
-                raise HTTPException(status_code=404, detail="Job render tidak ditemukan.")
+                raise HTTPException(status_code=404, detail="Job tidak ditemukan.")
             job["cancel_event"].set()
             if job["status"] == "queued":
                 job["status"] = "cancelled"
                 job["stage"] = "cancelled"
-                job["message"] = "Render dibatalkan."
+                job["message"] = "Dibatalkan."
             return {"ok": True, "status": "cancelling"}
 
-    def _serve_asset(job_id: str, asset_key: str, media_type: str, ext: str):
-        with jobs_lock:
+    @app.post("/api/jobs/{job_id}/clips/{clip_id}/rerender")
+    def rerender_clip(job_id: str, clip_id: str, payload: Dict[str, Any], _: None = Depends(verify_auth)):
+        if not isinstance(payload, dict):
+            raise HTTPException(status_code=400, detail="Body JSON tidak valid.")
+        with state_lock:
             job = jobs.get(job_id)
             if not job:
-                raise HTTPException(status_code=404, detail="Job render tidak ditemukan.")
-            path = job.get("files", {}).get(asset_key)
-            fname = f"{job['filename']}{ext}"
+                raise HTTPException(status_code=404, detail="Job tidak ditemukan.")
+            clip = _find_clip(job, clip_id)
+            if not clip:
+                raise HTTPException(status_code=404, detail="Klip tidak ditemukan.")
+            src_dur = float((job.get("source") or {}).get("duration") or 3600.0)
+
+            if "title" in payload:
+                clip["title"] = str(payload["title"] or "").strip()[:80] or clip["title"]
+            if "hook_line" in payload:
+                clip["hook_line"] = str(payload["hook_line"] or "").strip()[:140]
+            if "start" in payload or "end" in payload:
+                st = max(0.0, float(payload.get("start", clip["start"])))
+                en = min(src_dur, float(payload.get("end", clip["end"])))
+                if en - st < 3.0:
+                    raise HTTPException(status_code=400, detail="Durasi klip minimal 3 detik.")
+                clip["start"] = round(st, 2)
+                clip["end"] = round(en, 2)
+            if "framing" in payload and str(payload["framing"]).lower() in ("face_track", "blur_fit"):
+                clip["framing"] = str(payload["framing"]).lower()
+            if "subtitle_style" in payload and str(payload["subtitle_style"]).lower() in ("karaoke_box", "pop_bold", "minimal_clean"):
+                clip["subtitle_style"] = str(payload["subtitle_style"]).lower()
+            if "subtitle_pos" in payload and str(payload["subtitle_pos"]).lower() in ("bottom_safe", "mid_lower"):
+                clip["subtitle_pos"] = str(payload["subtitle_pos"]).lower()
+            if "show_subtitles" in payload:
+                clip["show_subtitles"] = bool(payload["show_subtitles"])
+            if "show_hook_title" in payload:
+                clip["show_hook_title"] = bool(payload["show_hook_title"])
+            if "quality" in payload and str(payload["quality"]).lower() in ("hd", "draft"):
+                clip["quality"] = str(payload["quality"]).lower()
+
+            clip["status"] = "rendering"
+            clip["error"] = None
+            pub = _public_clip(clip)
+
+        threading.Thread(target=_render_single_clip_worker, args=(job_id, clip_id), daemon=True).start()
+        return {"ok": True, "clip": pub}
+
+    @app.post("/api/jobs/{job_id}/clips")
+    def add_manual_clip(job_id: str, payload: Dict[str, Any], _: None = Depends(verify_auth)):
+        if not isinstance(payload, dict):
+            raise HTTPException(status_code=400, detail="Body JSON tidak valid.")
+        with state_lock:
+            job = jobs.get(job_id)
+            if not job:
+                raise HTTPException(status_code=404, detail="Job tidak ditemukan.")
+            if not job.get("source_path"):
+                raise HTTPException(status_code=400, detail="Video sumber belum siap.")
+            src_dur = float((job.get("source") or {}).get("duration") or 3600.0)
+            st = max(0.0, float(payload.get("start") or 0.0))
+            en = min(src_dur, float(payload.get("end") or (st + 30.0)))
+            if en - st < 3.0:
+                raise HTTPException(status_code=400, detail="Durasi klip manual minimal 3 detik.")
+            framing = str(payload.get("framing") or "face_track").lower()
+            if framing not in ("face_track", "blur_fit"):
+                framing = "face_track"
+            sub_style = str(payload.get("subtitle_style") or "karaoke_box").lower()
+            if sub_style not in ("karaoke_box", "pop_bold", "minimal_clean"):
+                sub_style = "karaoke_box"
+            cid = f"clip_m_{uuid.uuid4().hex[:6]}"
+            rank = len(job["clips"]) + 1
+            clip = {
+                "clip_id": cid,
+                "rank": rank,
+                "title": str(payload.get("title") or f"Klip Manual #{rank}").strip()[:80],
+                "hook_line": str(payload.get("title") or "Potongan manual pilihanmu").strip()[:120],
+                "reason": "Potongan manual sesuai rentang waktu pilihanmu.",
+                "viral_score": 80,
+                "start": round(st, 2),
+                "end": round(en, 2),
+                "framing": framing,
+                "subtitle_style": sub_style,
+                "subtitle_pos": str(payload.get("subtitle_pos") or "bottom_safe").lower(),
+                "show_subtitles": bool(payload.get("show_subtitles", True)),
+                "show_hook_title": bool(payload.get("show_hook_title", True)),
+                "quality": str(payload.get("quality") or "hd").lower(),
+                "hashtags": ["#shorts", "#fyp", "#klip"],
+                "analyzer": "manual",
+                "status": "rendering",
+                "error": None,
+                "size_mb": 0.0,
+                "encoder": "",
+                "srt_preview": "",
+                "version": 1,
+                "files": {},
+            }
+            job["clips"].append(clip)
+            pub = _public_clip(clip)
+
+        threading.Thread(target=_render_single_clip_worker, args=(job_id, cid), daemon=True).start()
+        return {"ok": True, "clip_id": cid, "status": "rendering", "clip": pub}
+
+    def _serve_clip_asset(job_id: str, clip_id: str, asset_key: str, media_type: str, ext: str):
+        with state_lock:
+            job = jobs.get(job_id)
+            if not job:
+                raise HTTPException(status_code=404, detail="Job tidak ditemukan.")
+            clip = _find_clip(job, clip_id)
+            if not clip:
+                raise HTTPException(status_code=404, detail="Klip tidak ditemukan.")
+            path = clip.get("files", {}).get(asset_key)
+            fname = f"{_sanitize_stem(clip.get('title'), 'hana_clip')}{ext}"
         if not path or not os.path.exists(path):
             raise HTTPException(status_code=404, detail=f"File {asset_key} belum tersedia.")
         return FileResponse(path, media_type=media_type, filename=fname)
 
-    @app.get("/api/jobs/{job_id}/video")
-    def download_video(job_id: str, _: None = Depends(verify_auth)):
-        return _serve_asset(job_id, "video", "video/mp4", ".mp4")
+    @app.get("/api/jobs/{job_id}/clips/{clip_id}/video")
+    def get_clip_video(job_id: str, clip_id: str, _: None = Depends(verify_auth)):
+        return _serve_clip_asset(job_id, clip_id, "video", "video/mp4", ".mp4")
 
-    @app.get("/api/jobs/{job_id}/srt")
-    def download_srt(job_id: str, _: None = Depends(verify_auth)):
-        return _serve_asset(job_id, "srt", "application/x-subrip; charset=utf-8", ".srt")
+    @app.get("/api/jobs/{job_id}/clips/{clip_id}/srt")
+    def get_clip_srt(job_id: str, clip_id: str, _: None = Depends(verify_auth)):
+        return _serve_clip_asset(job_id, clip_id, "srt", "application/x-subrip; charset=utf-8", ".srt")
 
-    @app.get("/api/jobs/{job_id}/thumbnail")
-    def download_thumb(job_id: str, _: None = Depends(verify_auth)):
-        return _serve_asset(job_id, "thumbnail", "image/png", "_thumb.png")
-
-    @app.exception_handler(Exception)
-    async def fallback_error_handler(_: Request, exc: Exception):
-        return JSONResponse(status_code=500, content={"detail": str(exc)})
+    @app.get("/api/jobs/{job_id}/clips/{clip_id}/thumbnail")
+    def get_clip_thumb(job_id: str, clip_id: str, _: None = Depends(verify_auth)):
+        return _serve_clip_asset(job_id, clip_id, "thumbnail", "image/png", "_thumb.png")
 
     return app
 
 
-def _ensure_bridge_dependencies() -> None:
-    missing = [pkg for pkg, mod in (("fastapi", "fastapi"), ("uvicorn", "uvicorn"), ("python-multipart", "multipart")) if importlib.util.find_spec(mod) is None]
-    if missing:
-        print(f"Menginstal dependensi API bridge: {', '.join(missing)}...")
-        subprocess.check_call([sys.executable, "-m", "pip", "install", "-q", *missing])
-
-
-def _ensure_cloudflared(bin_path: str = "/usr/local/bin/cloudflared") -> str:
-    existing = shutil.which("cloudflared") or (bin_path if os.path.exists(bin_path) else None)
-    if existing and os.access(existing, os.X_OK):
+def _ensure_cloudflared() -> str:
+    existing = shutil.which("cloudflared")
+    if existing:
         return existing
-    print("Mengunduh Cloudflare Tunnel (cloudflared)...")
+    target = "/usr/local/bin/cloudflared"
+    if os.path.exists(target):
+        return target
     url = "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64"
-    urllib.request.urlretrieve(url, bin_path)
-    st = os.stat(bin_path)
-    os.chmod(bin_path, st.st_mode | stat.S_IEXEC | stat.S_IXGRP | stat.S_IXOTH)
-    return bin_path
+    print("Mengunduh Cloudflare Quick Tunnel client...")
+    urllib.request.urlretrieve(url, target)
+    st = os.stat(target)
+    os.chmod(target, st.st_mode | stat.S_IEXEC)
+    return target
 
 
 def _stop_previous_bridge() -> None:
-    prev_srv = globals().get("_HANA_UVICORN_SERVER")
+    prev_srv = globals().pop("_HANA_UVICORN_SERVER", None)
     if prev_srv is not None:
         try:
             prev_srv.should_exit = True
         except Exception:
             pass
-    prev_cf = globals().get("_HANA_CF_PROC")
+    prev_cf = globals().pop("_HANA_CF_PROC", None)
     if prev_cf is not None:
         try:
             prev_cf.terminate()
@@ -709,37 +770,30 @@ def _stop_previous_bridge() -> None:
                 prev_cf.kill()
             except Exception:
                 pass
-    globals()["_HANA_UVICORN_SERVER"] = None
-    globals()["_HANA_CF_PROC"] = None
 
 
 def _run_colab_bridge() -> None:
-    missing = [k for k in REQUIRED_ENGINE_KEYS if k not in globals()]
-    if missing:
-        print("Mesin belum siap. Jalankan Cell 1 sampai Cell 5 terlebih dahulu (atau klik Runtime > Run all).")
-        print("Simbol yang belum tersedia:", ", ".join(missing))
-        return
-
-    _ensure_bridge_dependencies()
-    cf_bin = _ensure_cloudflared()
-    _stop_previous_bridge()
-    time.sleep(0.4)
-
     import uvicorn
     from IPython.display import HTML, display
+
+    _stop_previous_bridge()
+    cf_bin = _ensure_cloudflared()
 
     token = ""
     if PAKAI_TOKEN:
         token = TOKEN_KUSTOM.strip() or f"HANA-{secrets.token_hex(2).upper()}"
 
-    app = create_hana_api_app(globals(), api_token=token, output_dir="/content/output")
+    engine_ctx = globals()
+    engine_ctx["GEMINI_API_KEY"] = str(GEMINI_API_KEY or "").strip()
+    engine_ctx["WHISPER_MODEL"] = str(WHISPER_MODEL or "medium").strip()
+
+    app = create_hana_api_app(engine_ctx, api_token=token, output_dir="/content/output")
     config = uvicorn.Config(app, host="127.0.0.1", port=int(PORT), log_level="warning")
     server = uvicorn.Server(config)
     globals()["_HANA_UVICORN_SERVER"] = server
 
     srv_thread = threading.Thread(target=server.run, daemon=True)
     srv_thread.start()
-
     for _ in range(30):
         if server.started:
             break
@@ -768,10 +822,9 @@ def _run_colab_bridge() -> None:
                 url_ready.set()
 
     threading.Thread(target=_watch_tunnel, daemon=True).start()
-
     if not url_ready.wait(timeout=25.0):
         _stop_previous_bridge()
-        raise RuntimeError("Gagal memperoleh URL Cloudflare Tunnel dalam 25 detik. Coba jalankan ulang Cell 9.")
+        raise RuntimeError("Gagal memperoleh URL Cloudflare Tunnel dalam 25 detik. Coba jalankan ulang Cell 4.")
 
     tunnel_url = tunnel_url_box["url"]
     has_nvenc = bool(globals().get("HAS_NVENC", False))
@@ -783,6 +836,8 @@ def _run_colab_bridge() -> None:
         encoder_label = "NVIDIA NVENC (h264_nvenc)"
     else:
         encoder_label = f"CPU (libx264) · {cpu_cores} CPU"
+
+    gemini_label = "Aktif (Gemini API)" if engine_ctx["GEMINI_API_KEY"] else "Lokal L4 (Tanpa API Key)"
     studio_base = STUDIO_URL.strip() or "https://atnan49.github.io/Hana-Video-Cliper/"
     magic_hash = f"#colab={urllib.parse.quote(tunnel_url, safe='')}"
     if token:
@@ -800,13 +855,14 @@ def _run_colab_bridge() -> None:
     display(HTML(f"""
     <div style="max-width:560px;background:#111113;border:1px solid #2c2c31;border-radius:12px;padding:22px 24px;font-family:system-ui,-apple-system,sans-serif;color:#f4f4f5;">
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;">
-        <div style="font-size:15px;font-weight:600;letter-spacing:-0.02em;">Hana Video Clipper — API Bridge</div>
+        <div style="font-size:15px;font-weight:600;letter-spacing:-0.02em;">Hana AI Video Clipper — API Bridge</div>
         <div style="display:flex;align-items:center;gap:6px;font-size:12px;color:#a1a1aa;">
           <span style="width:7px;height:7px;border-radius:999px;background:#22c55e;display:inline-block;"></span>
           <span>Live</span>
         </div>
       </div>
-      <div style="font-size:12px;color:#a1a1aa;margin-bottom:14px;">Encoder aktif: <span style="color:#f4f4f5;font-family:monospace;">{encoder_label}</span></div>
+      <div style="font-size:12px;color:#a1a1aa;margin-bottom:6px;">Hardware: <span style="color:#f4f4f5;font-family:monospace;">{encoder_label}</span></div>
+      <div style="font-size:12px;color:#a1a1aa;margin-bottom:14px;">Whisper: <span style="color:#f4f4f5;font-family:monospace;">{engine_ctx['WHISPER_MODEL']}</span> &nbsp;·&nbsp; Analisis: <span style="color:#f4f4f5;">{gemini_label}</span></div>
       <div style="display:flex;justify-content:space-between;align-items:center;padding:10px 12px;background:#09090b;border:1px solid #222226;border-radius:8px;">
         <span style="color:#a1a1aa;font-size:12px;">URL Tunnel</span>
         <code style="color:#fafafa;font-size:12px;user-select:all;">{tunnel_url}</code>
